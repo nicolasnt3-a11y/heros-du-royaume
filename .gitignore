@@ -1,0 +1,14 @@
+# Fichiers temporaires & cache
+_tmp/
+__pycache__/
+*.pyc
+
+# Local IDE & Claude
+.claude/
+
+# Données locales du serveur SQLite
+public/data/
+
+# OS
+.DS_Store
+Thumbs.db

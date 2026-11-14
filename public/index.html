@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Les Gardiens du Cristal</title>
+<meta name="description" content="Aventure coopérative en pixel art pour toute la famille : 8 classes, quêtes, énigmes en néerlandais et le dragon Grigri.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800&family=Fredoka:wght@400;600;700&family=Nunito:wght@600;700;800&display=swap">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <!-- Écran d'accueil : choix / création du héros -->
+  <div id="lobby" class="screen"></div>
+
+  <!-- Le monde (Phaser) -->
+  <div id="game"></div>
+
+  <!-- Interface de jeu (cadres de groupe, barre d'action, mini-carte, quêtes, fenêtres) -->
+  <div id="hud" hidden>
+    <div id="frames"></div>
+    <div id="target"></div>
+    <div id="bossbar" hidden></div>
+    <div id="minimap-wrap">
+      <div id="zone-name"></div>
+      <div id="weather-clock"><span id="wc-icon">☀️</span> <span id="wc-time">12:00</span> · <span id="wc-state">Clair</span></div>
+      <canvas id="minimap" width="168" height="132"></canvas>
+    </div>
+    <div id="quests"></div>
+    <div id="toasts"></div>
+    <div id="banner" hidden></div>
+    <div id="ko" hidden></div>
+    <div id="bottom">
+      <div id="actionbar"></div>
+      <div id="xpbar"><div class="fill"></div><span></span></div>
+    </div>
+    <div id="menu">
+      <button data-open="map" title="Carte du Monde (M)">🗺️</button>
+      <button data-open="bag" title="Sac (B)"></button>
+      <button data-open="talents" title="Étoiles d'Or (T)"></button>
+      <button data-open="help" title="Aide (H)">?</button>
+      <button id="btn-voice" title="Voix">🗣️</button>
+      <button id="btn-sound" title="Sons">🔊</button>
+    </div>
+    <div id="dialog" hidden></div>
+    <div id="modal" hidden></div>
+    <div id="net-status" hidden></div>
+  </div>
+
+  <script src="lib/phaser.min.js"></script>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

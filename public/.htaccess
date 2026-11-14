@@ -1,0 +1,7 @@
+# Toujours revalider le code du jeu (les mises à jour arrivent tout de suite chez les joueurs)
+<IfModule mod_headers.c>
+  <FilesMatch "\.(js|json|css|html|php)$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
+</IfModule>
+DirectoryIndex index.html

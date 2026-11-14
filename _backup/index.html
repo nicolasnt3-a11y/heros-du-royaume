@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>LAN nthill</title>
+<meta name="description" content="Accueil de la LAN nthill : tous les jeux au même endroit.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Barlow+Condensed:wght@500;600;700&display=swap">
+<style>
+:root{
+  --bg:#0e120d; --panel:#161c14; --line:#2b3527; --text:#f3efe0; --muted:#a7b097;
+  --brass:#d9a441; --display:'Alfa Slab One',Rockwell,Georgia,serif;
+  --ui:'Barlow Condensed','Arial Narrow',system-ui,sans-serif;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;background:var(--bg);color:var(--text);font-family:var(--ui);font-size:18px}
+body{min-height:100vh;display:flex;flex-direction:column;
+  background:radial-gradient(ellipse 80% 60% at 50% -10%,rgba(217,164,65,.14),transparent 70%),var(--bg)}
+main{width:min(1040px,100%);margin:0 auto;padding:clamp(40px,9vh,96px) 16px 48px;flex:1}
+.kicker{font-size:.8rem;font-weight:700;letter-spacing:.2em;text-transform:uppercase;color:var(--brass);margin:0 0 10px}
+h1{font-family:var(--display);font-weight:400;font-size:clamp(2.6rem,9vw,5rem);line-height:.95;margin:0 0 14px}
+.lead{margin:0 0 clamp(28px,6vh,52px);color:var(--muted);font-size:1.2rem;max-width:44ch}
+.games{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;list-style:none;margin:0;padding:0}
+.game{position:relative;display:flex;flex-direction:column;gap:10px;min-height:230px;padding:22px;border-radius:10px;
+  background:var(--panel);border:1px solid var(--line);color:inherit;text-decoration:none;overflow:hidden;
+  transition:transform .15s ease,border-color .15s ease,box-shadow .15s ease}
+.game::before{content:"";position:absolute;inset:0 0 auto 0;height:5px;background:var(--c)}
+.game:hover{transform:translateY(-3px);border-color:var(--c);box-shadow:0 10px 30px rgba(0,0,0,.4)}
+.game:focus-visible{outline:2px solid var(--c);outline-offset:3px}
+.tag{font-size:.75rem;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--c)}
+.game h2{font-family:var(--display);font-weight:400;font-size:1.9rem;line-height:1;margin:0}
+.game p{margin:0;color:var(--muted);font-size:1.05rem;flex:1}
+.go{display:flex;justify-content:space-between;align-items:center;font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:.9rem}
+.go span:last-child{transition:transform .15s ease}
+.game:hover .go span:last-child{transform:translateX(4px)}
+.url{color:var(--muted);font-weight:500;text-transform:none;letter-spacing:0}
+footer{padding:20px 16px 28px;text-align:center;color:var(--muted);font-size:.9rem}
+@media (prefers-reduced-motion:reduce){.game,.go span{transition:none}}
+</style>
+</head>
+<body>
+<main>
+  <p class="kicker">lan.nthill.be</p>
+  <h1>LAN nthill</h1>
+  <p class="lead">Choisissez votre jeu.</p>
+  <ul class="games">
+    <li><a class="game" href="/untoten/" style="--c:#8fd25a">
+      <span class="tag">Coop</span>
+      <h2>Land der Untoten</h2>
+      <p>Survivre ensemble au pays des morts-vivants.</p>
+      <span class="go"><span class="url">/untoten</span><span>Jouer →</span></span>
+    </a></li>
+    <li><a class="game" href="/tonte/" style="--c:#d9a441">
+      <span class="tag">Battle royale</span>
+      <h2>Tonte Royale</h2>
+      <p>Tondeuses autoportées, bière, cigares et clôture électrique qui se resserre.</p>
+      <span class="go"><span class="url">/tonte</span><span>Jouer →</span></span>
+    </a></li>
+    <li><a class="game" href="/jeuvoiture/" style="--c:#62b8ff">
+      <span class="tag">Pour les petits</span>
+      <h2>Petit Pilote</h2>
+      <p>Voiture de course ou tracteur dans un grand monde ouvert : étoiles, ballons, château et foin pour les chevaux.</p>
+      <span class="go"><span class="url">/jeuvoiture</span><span>Jouer →</span></span>
+    </a></li>
+    <li><a class="game" href="https://pitwall24.club/" style="--c:#ff751f">
+      <span class="tag">Course d'endurance</span>
+      <h2>Pitwall 24</h2>
+      <p>Le mur des stands : pneus, carburant et stratégie sur 24 heures.</p>
+      <span class="go"><span class="url">pitwall24.club</span><span>Jouer →</span></span>
+    </a></li>
+  </ul>
+</main>
+<footer>LAN nthill</footer>
+</body>
+</html>
