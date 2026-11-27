@@ -6,8 +6,9 @@ import { Sim } from './sim.js';
 import { showLobby } from './lobby.js';
 import { createGame } from './game.js';
 import { Hud } from './hud.js';
+import { music } from './audio.js';
 
-const TO_HOST = new Set(['hello', 'pos', 'jump', 'act', 'talk', 'zone', 'give', 'answer', 'buy', 'sell', 'use', 'talent', 'reset_talents']);
+const TO_HOST = new Set(['hello', 'pos', 'jump', 'act', 'talk', 'zone', 'give', 'answer', 'buy', 'sell', 'use', 'talent', 'reset_talents', 'save']);
 
 async function boot() {
   const [world] = await Promise.all([loadWorld(), loadSheets()]);
@@ -19,18 +20,52 @@ async function start(world, heroRaw) {
   let hero = normalizeHero(world, heroRaw);
   document.getElementById('lobby').hidden = true;
   const net = new Net(hero.id);
-  const hud = new Hud(world, net);
+  let sim = null;
+  let quitting = false;
+
+  const saveNow = async () => {
+    if (sim) {
+      await sim.flushSave();
+    } else {
+      net.toHost({ t: 'save' });
+      await api('save', { heroes: { [hero.id]: hero } });
+    }
+  };
+
+  const onPageHide = () => {
+    if (!sim) return;
+    const heroes = {};
+    for (const h of sim.allHeroes()) heroes[h.id] = h;
+    navigator.sendBeacon?.('api.php?a=save', new Blob([JSON.stringify({ party: sim.party, heroes })], { type: 'application/json' }));
+  };
+
+  const quitToMenu = async () => {
+    if (quitting) return;
+    quitting = true;
+    try { await saveNow(); } catch (e) { console.warn('sauvegarde avant retour menu', e); }
+    window.removeEventListener('pagehide', onPageHide);
+    if (sim) { sim.stop(); sim = null; }
+    await net.stop();
+    music.stop();
+    hud.destroy();
+    game.destroy();
+    window.GDC.game = null; window.GDC.net = null; window.GDC.sim = null;
+    await showLobby(world, (h) => start(world, h));
+  };
+
+  const hud = new Hud(world, net, { onSave: saveNow, onQuitToMenu: quitToMenu });
   const game = createGame(world, net, hud, () => hero);
   window.GDC.game = game; window.GDC.net = net;
-  let sim = null;
 
   const helloHost = () => net.toHost({ t: 'hello', hero });
 
   net.onHostChange = async (isHost) => {
+    if (quitting) return;
     if (sim) { sim.stop(); sim = null; }
     if (isHost) {
       let party = null;
       try { party = (await api('party')).party; } catch (e) { console.error(e); }
+      if (quitting) return;
       sim = new Sim(world, normalizeParty(party), {
         send: (pid, msg) => net.send(pid, msg),
         save: (data) => api('save', data).catch((e) => console.warn('sauvegarde', e)),
@@ -44,6 +79,7 @@ async function start(world, heroRaw) {
   net.onPeerGone = (pid) => { if (sim) sim.removePlayer(pid); };
   net.onStatus = (s) => hud.setStatus(s);
   net.onMessage = (from, msg) => {
+    if (quitting) return;
     if (TO_HOST.has(msg.t)) { if (sim) sim.handle(from, msg); return; }
     if (msg.t === 'hero' || msg.t === 'welcome') hero = normalizeHero(world, msg.hero);
     game.onNet(msg);
@@ -51,12 +87,7 @@ async function start(world, heroRaw) {
   };
 
   // dernière sauvegarde si l'hôte ferme son onglet
-  window.addEventListener('pagehide', () => {
-    if (!sim) return;
-    const heroes = {};
-    for (const h of sim.allHeroes()) heroes[h.id] = h;
-    navigator.sendBeacon?.('api.php?a=save', new Blob([JSON.stringify({ party: sim.party, heroes })], { type: 'application/json' }));
-  });
+  window.addEventListener('pagehide', onPageHide);
 
   await net.start();
 }

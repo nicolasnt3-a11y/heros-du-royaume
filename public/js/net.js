@@ -41,9 +41,20 @@ export class Net {
   async start() {
     await this.poll();
     this.loop();
-    window.addEventListener('pagehide', () => {
+    this._onPageHide = () => {
       navigator.sendBeacon?.(`${API}?a=leave`, new Blob([JSON.stringify({ peer: this.id })], { type: 'application/json' }));
-    });
+    };
+    window.addEventListener('pagehide', this._onPageHide);
+  }
+
+  async stop() {
+    this.stopped = true;
+    if (this._onPageHide) {
+      window.removeEventListener('pagehide', this._onPageHide);
+      this._onPageHide = null;
+    }
+    for (const pid of [...this.links.keys()]) this.dropLink(pid);
+    try { await api('leave', { peer: this.id }); } catch (e) { /* ignore */ }
   }
 
   async loop() {

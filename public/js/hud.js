@@ -8,9 +8,10 @@ const $ = (id) => document.getElementById(id);
 const SLOT_KEYS = { attack: '1', s1: '2', s2: '3', s3: '4', potion: '5', jump: 'Espace' };
 
 export class Hud {
-  constructor(world, net) {
+  constructor(world, net, actions = {}) {
     this.world = world;
     this.net = net;
+    this.actions = actions;
     this.hero = null;
     this.party = { quests: {}, flags: {}, shards: 0 };
     this.frames = new Map();
@@ -19,6 +20,26 @@ export class Hud {
     this.tick = 0;
     $('hud').hidden = false;
     this.buildMenu();
+  }
+
+  destroy() {
+    this.closeDialog();
+    this.closeModal();
+    clearTimeout(this.bannerT);
+    stopSpeech();
+    this.frames.clear();
+    this.scene = null;
+    $('frames').innerHTML = '';
+    $('target').innerHTML = '';
+    $('quests').innerHTML = '';
+    $('toasts').innerHTML = '';
+    $('actionbar').innerHTML = '';
+    $('bossbar').hidden = true;
+    $('bossbar').innerHTML = '';
+    $('banner').hidden = true;
+    $('ko').hidden = true;
+    $('net-status').hidden = true;
+    $('hud').hidden = true;
   }
 
   attach(scene) { this.scene = scene; }
@@ -61,7 +82,7 @@ export class Hud {
     if (code === 'KeyB' || code === 'KeyI') { this.openBag(); return true; }
     if (code === 'KeyT' || code === 'KeyN') { this.openTalents(); return true; }
     if (code === 'KeyH' || code === 'F1') { this.openHelp(); return true; }
-    if (code === 'Escape') { this.scene?.setAllyTarget(null); return true; }
+    if (code === 'Escape') { this.scene?.setAllyTarget(null); this.openPause(); return true; }
     return false;
   }
 
@@ -70,6 +91,7 @@ export class Hud {
     const map = document.querySelector('#menu [data-open="map"]');
     const bag = document.querySelector('#menu [data-open="bag"]');
     const tal = document.querySelector('#menu [data-open="talents"]');
+    const pause = document.querySelector('#menu [data-open="pause"]');
     if (map) map.onclick = () => this.openWorldMap();
     if (bag) {
       bag.innerHTML = '';
@@ -82,6 +104,7 @@ export class Hud {
       tal.onclick = () => this.openTalents();
     }
     document.querySelector('#menu [data-open="help"]').onclick = () => this.openHelp();
+    if (pause) pause.onclick = () => this.openPause();
     const v = $('btn-voice'), s = $('btn-sound');
     const paint = () => { v.style.opacity = audio.voice ? 1 : 0.4; s.textContent = audio.sound ? '🔊' : '🔈'; };
     v.onclick = () => { audio.voice = !audio.voice; if (!audio.voice) stopSpeech(); audio.save(); paint(); };
@@ -512,6 +535,75 @@ export class Hud {
 
   closeModal() { this.modalKind = null; $('modal').hidden = true; stopSpeech(); }
 
+  openPause() {
+    const h = this.hero;
+    const zName = this.scene?.zone?.name || 'Fleur-des-Bois';
+    const cls = h ? this.world.classes[h.cls] : null;
+    const status = el('div', { class: 'pause-status' }, 'Ta progression est sauvegardée sur le serveur.');
+
+    const btnResume = el('button', { class: 'btn', onclick: () => this.closeModal() }, '▶ Reprendre l\'aventure');
+
+    const btnSave = el('button', {
+      class: 'btn ghost',
+      onclick: async () => {
+        btnSave.disabled = true;
+        btnQuit.disabled = true;
+        status.textContent = 'Enregistrement en cours…';
+        status.className = 'pause-status';
+        try {
+          await this.actions.onSave?.();
+          play('confirmation_001', 0.5);
+          status.textContent = '✔ Partie enregistrée !';
+          status.className = 'pause-status ok';
+          this.toast({ text: 'Partie enregistrée !', s: 'confirmation_001' });
+        } catch (e) {
+          status.textContent = 'Oups, impossible d\'enregistrer. Réessaie !';
+          status.className = 'pause-status err';
+        } finally {
+          btnSave.disabled = false;
+          btnQuit.disabled = false;
+        }
+      },
+    }, '💾 Enregistrer la partie');
+
+    const btnQuit = el('button', {
+      class: 'btn danger',
+      onclick: async () => {
+        btnResume.disabled = true;
+        btnSave.disabled = true;
+        btnQuit.disabled = true;
+        status.textContent = 'Enregistrement et retour au menu principal…';
+        status.className = 'pause-status';
+        try {
+          await this.actions.onQuitToMenu?.();
+        } catch (e) {
+          status.textContent = 'Oups, erreur lors de la sauvegarde. Réessaie !';
+          status.className = 'pause-status err';
+          btnResume.disabled = false;
+          btnSave.disabled = false;
+          btnQuit.disabled = false;
+        }
+      },
+    }, '🏠 Enregistrer et revenir au menu principal');
+
+    const win = this.openModal('pause', [
+      el('div', { class: 'pause-menu' },
+        el('h3', {}, '⚙️ MENU DE PAUSE'),
+        h ? el('div', { class: 'pause-hero' },
+          spriteCanvas(h.sprite, 56, this.world.shop.armors.find((a) => a.id === h.armor)?.tint || null, 'spr', h.custom || null),
+          el('div', {},
+            el('b', {}, h.name),
+            el('div', { class: 'pause-meta', style: { color: cls?.color || 'var(--gold)' } }, `${cls?.name || ''} · Niveau ${h.level} · ${zName}`),
+          ),
+        ) : null,
+        status,
+        el('div', { class: 'pause-actions' }, btnResume, btnSave, btnQuit),
+        el('div', { class: 'pause-hint' }, 'Appuie sur ', el('span', { class: 'key' }, 'Échap'), ' pour fermer'),
+      ),
+    ]);
+    win.classList.add('pause-win');
+  }
+
   openHelp() {
     this.openModal('help', [el('h3', {}, 'AIDE'), el('div', { class: 'controls' },
       el('div', {}, el('span', { class: 'key' }, 'Z Q S D'), ' / ', el('span', { class: 'key' }, '← ↑ → ↓'), ' se déplacer'),
@@ -521,8 +613,10 @@ export class Hud {
       el('div', {}, el('span', { class: 'key' }, '5'), ' potion'),
       el('div', {}, el('span', { class: 'key' }, 'E'), ' parler'),
       el('div', {}, el('span', { class: 'key' }, 'Tab'), ' changer de cible'),
+      el('div', {}, el('span', { class: 'key' }, 'M'), ' Carte du Monde'),
       el('div', {}, el('span', { class: 'key' }, 'B'), ' sac'),
       el('div', {}, el('span', { class: 'key' }, 'T'), ' Étoiles d\'Or (talents)'),
+      el('div', {}, el('span', { class: 'key' }, 'Échap'), ' menu pause, enregistrer et quitter'),
       el('div', {}, 'Clic sur un ami (à gauche) : le cibler pour le soigner'),
       el('div', {}, 'La flèche dorée montre où aller !'),
       el('div', {}, 'Un ami est tombé ? Va à côté de lui pour le relever.'),

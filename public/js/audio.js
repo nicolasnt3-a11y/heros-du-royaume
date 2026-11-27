@@ -76,7 +76,15 @@ export const music = {
   ctx: null, bus: null, zone: 'village', combat: null, current: null, step: 0, next: 0, timer: null, noise: null, mel: {},
 
   unlock() {
-    if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended') this.ctx.resume();
+      if (!this.timer) {
+        this.next = this.ctx.currentTime + 0.1;
+        this.timer = setInterval(() => this.schedule(), 40);
+        this.switchTo(this.combat || this.zone);
+      }
+      return;
+    }
     try {
       this.ctx = new (window.AudioContext || window.webkitAudioContext)();
       this.bus = this.ctx.createGain();
@@ -98,6 +106,21 @@ export const music = {
     if (mode === this.combat) return;
     this.combat = mode;
     this.switchTo(mode || this.zone);
+  },
+
+  stop() {
+    if (this.timer) { clearInterval(this.timer); this.timer = null; }
+    this.pending = null;
+    this.current = null;
+    this.combat = null;
+    if (this.ctx && this.bus) {
+      try {
+        const t = this.ctx.currentTime;
+        this.bus.gain.cancelScheduledValues(t);
+        this.bus.gain.setValueAtTime(0, t);
+        if (this.ctx.state === 'running') this.ctx.suspend();
+      } catch (e) { /* ignore */ }
+    }
   },
 
   switchTo(name) {

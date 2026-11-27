@@ -45,13 +45,20 @@ const WEATHER_NAMES = {
 
 export function createGame(world, net, hud, getHero) {
   const scene = new WorldScene(world, net, hud, getHero);
-  // eslint-disable-next-line no-new
-  new Phaser.Game({
+  const phaser = new Phaser.Game({
     type: Phaser.AUTO, parent: 'game', pixelArt: true, roundPixels: true, backgroundColor: '#0d0918',
     scale: { mode: Phaser.Scale.RESIZE, width: window.innerWidth, height: window.innerHeight },
     scene: [scene],
   });
-  return { onNet: (m) => scene.onNet(m), scene };
+  return {
+    onNet: (m) => scene.onNet(m),
+    scene,
+    destroy: () => {
+      scene.cleanup?.();
+      audio.scene = null;
+      phaser.destroy(true);
+    },
+  };
 }
 
 class WorldScene extends Phaser.Scene {
@@ -187,15 +194,18 @@ class WorldScene extends Phaser.Scene {
   // ------------------------------------------------------------ entrées
   setupInput() {
     const block = ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'];
-    window.addEventListener('keydown', (e) => {
+    this._onKeyDown = (e) => {
       if (e.target.tagName === 'INPUT') return;
       if (block.includes(e.code)) e.preventDefault();
       if (!this.keys.has(e.code)) this.pressed.add(e.code);
       this.keys.add(e.code);
       if (this.hud.onKey(e.code)) this.pressed.delete(e.code);
-    });
-    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
-    window.addEventListener('blur', () => this.keys.clear());
+    };
+    this._onKeyUp = (e) => this.keys.delete(e.code);
+    this._onBlur = () => this.keys.clear();
+    window.addEventListener('keydown', this._onKeyDown);
+    window.addEventListener('keyup', this._onKeyUp);
+    window.addEventListener('blur', this._onBlur);
     this.input.on('pointerdown', (p, over) => {
       music.unlock();
       if (this.hud.blocking()) return;
@@ -207,6 +217,15 @@ class WorldScene extends Phaser.Scene {
     this.input.on('pointerup', () => { this.mouseDown = false; });
     this.input.on('pointermove', () => { this.mouseAimT = now(); });
     this.input.mouse?.disableContextMenu();
+  }
+
+  cleanup() {
+    if (this._onKeyDown) window.removeEventListener('keydown', this._onKeyDown);
+    if (this._onKeyUp) window.removeEventListener('keyup', this._onKeyUp);
+    if (this._onBlur) window.removeEventListener('blur', this._onBlur);
+    this._onKeyDown = this._onKeyUp = this._onBlur = null;
+    this.keys.clear();
+    this.pressed.clear();
   }
 
   setTarget(t) { this.target = t; this.hud.refreshTarget?.(); }

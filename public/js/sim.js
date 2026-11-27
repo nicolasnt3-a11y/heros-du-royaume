@@ -70,6 +70,10 @@ export class Sim {
         this.refresh(P);
         this.io.send(P.pid, { t: 'toast', text: 'Gomme Magique ! Tes étoiles sont revenues.', s: 'confirmation_001' });
         return;
+      case 'save':
+        this.flushSave();
+        this.io.send(P.pid, { t: 'saved' });
+        return;
       default:
     }
   }
@@ -147,7 +151,7 @@ export class Sim {
     const heroes = {};
     for (const h of this.allHeroes()) heroes[h.id] = h;
     this.leftHeroes = [];
-    this.io.save({ party: this.party, heroes });
+    return this.io.save({ party: this.party, heroes });
   }
 
   scheduleSave() {

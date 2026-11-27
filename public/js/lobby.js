@@ -120,6 +120,7 @@ export async function showLobby(world, onPlay) {
       el('div', {}, el('span', { class: 'key' }, '5'), ' boire une potion'),
       el('div', {}, el('span', { class: 'key' }, 'M'), ' Carte du Monde'),
       el('div', {}, el('span', { class: 'key' }, 'B'), ' sac   ', el('span', { class: 'key' }, 'T'), ' Étoiles d\'Or'),
+      el('div', {}, el('span', { class: 'key' }, 'Échap'), ' enregistrer et menu principal'),
       el('div', {}, 'Clic sur un ami à gauche : le cibler pour le soigner'),
     ));
     wrap.append(el('p', { class: 'credits' },
