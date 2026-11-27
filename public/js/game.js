@@ -3,6 +3,7 @@
 import { TILE, SHEETS, decode, cell, flagOpen, solidGrid, boxFree, hash2, heroStats, questState, npcVisible, levelColor } from './world.js';
 import { SFX, audio, play, music } from './audio.js';
 import { hexToInt, renderCustomLayers } from './sprites.js';
+import { CURSORS } from './cursors.js';
 
 const ALLY_KINDS = new Set(['healTarget', 'bubble', 'absorb', 'feather', 'heal']);
 const PLAYER_NAME = '#8ff09a';
@@ -209,14 +210,47 @@ class WorldScene extends Phaser.Scene {
     this.input.on('pointerdown', (p, over) => {
       music.unlock();
       if (this.hud.blocking()) return;
-      const hit = over.find((o) => o.getData('enemy') != null || o.getData('npc'));
+      const hit = over.find((o) => o.getData('enemy') != null || o.getData('npc') || o.getData('ally'));
       if (hit?.getData('npc')) { this.talkTo(hit.getData('npc')); return; }
+      if (hit?.getData('ally')) { this.setAllyTarget(this.allyTarget === hit.getData('ally') ? null : hit.getData('ally')); return; }
       if (hit?.getData('enemy') != null) this.setTarget({ type: 'enemy', id: hit.getData('enemy') });
       if (p.leftButtonDown()) { this.mouseDown = true; this.mouseAimT = now(); }
     });
     this.input.on('pointerup', () => { this.mouseDown = false; });
-    this.input.on('pointermove', () => { this.mouseAimT = now(); });
+    this.input.on('pointermove', (p, over) => {
+      this.mouseAimT = now();
+      this.updateCursor(over);
+    });
     this.input.mouse?.disableContextMenu();
+    this.setCursor('default');
+  }
+
+  setCursor(kind) {
+    if (this._cursorKind === kind) return;
+    this._cursorKind = kind;
+    const cv = this.game?.canvas;
+    if (cv) cv.style.cursor = CURSORS[kind] || CURSORS.default;
+  }
+
+  updateCursor(over = []) {
+    if (this.hud.blocking()) { this.setCursor('default'); return; }
+    let kind = 'default';
+    for (const o of over) {
+      const eid = o.getData?.('enemy');
+      if (eid != null) {
+        const e = this.ents?.enemies.get(eid);
+        if (e && !(e.flags & 256)) { kind = 'enemy'; break; }
+      }
+      const nid = o.getData?.('npc');
+      if (nid) {
+        const npc = this.world.npcById[nid];
+        kind = npc?.shop ? 'shop' : 'npc';
+        break;
+      }
+      if (o.getData?.('ally')) { kind = 'ally'; break; }
+      if (o.getData?.('loot')) { kind = 'loot'; }
+    }
+    this.setCursor(kind);
   }
 
   cleanup() {
@@ -224,6 +258,7 @@ class WorldScene extends Phaser.Scene {
     if (this._onKeyUp) window.removeEventListener('keyup', this._onKeyUp);
     if (this._onBlur) window.removeEventListener('blur', this._onBlur);
     this._onKeyDown = this._onKeyUp = this._onBlur = null;
+    if (this.game?.canvas) this.game.canvas.style.cursor = '';
     this.keys.clear();
     this.pressed.clear();
   }
@@ -640,7 +675,7 @@ class WorldScene extends Phaser.Scene {
       if (!ent || force) {
         if (ent) this.destroyEnt(ent);
         ent = this.makeEnt(n.anim ? n.anim[0] : n.sprite, n.x * TILE, n.y * TILE, { scale: n.scale || 1, tint: n.tint, name: n.name, color: PLAYER_NAME });
-        ent.spr.setInteractive({ useHandCursor: true }).setData('npc', n.id);
+        ent.spr.setInteractive().setData('npc', n.id);
         ent.anim = n.anim;
         ent.mark = this.label(0, 0, '', '#ffd166', 9e6, 34);
         this.ents.npcs.set(n.id, ent);
@@ -720,7 +755,9 @@ class WorldScene extends Phaser.Scene {
     const W = this.world;
     this.syncMap(this.ents.players, s.p, (p) => p[0], (p) => {
       if (p[0] === this.myPid && this.meEnt) return this.meEnt;
-      return this.makeEnt(p[12], p[1], p[2], { name: p[10], color: PLAYER_NAME });
+      const e = this.makeEnt(p[12], p[1], p[2], { name: p[10], color: PLAYER_NAME });
+      e.spr.setInteractive().setData('ally', p[0]);
+      return e;
     }, (e, p) => {
       e.data = p;
       if (p[0] !== this.myPid) { e.tx = p[1]; e.ty = p[2]; e.fx = p[3]; }
@@ -737,7 +774,7 @@ class WorldScene extends Phaser.Scene {
       const def = W.enemies[x[1]];
       const e = this.makeEnt(def.anim ? def.anim[0] : def.sprite, x[2], x[3], { scale: def.scale || 1, tint: def.tint });
       e.def = def; e.type = x[1]; e.id = x[0];
-      e.spr.setInteractive({ useHandCursor: true }).setData('enemy', x[0]);
+      e.spr.setInteractive().setData('enemy', x[0]);
       e.name = this.label(0, 0, def.name, def.disp === 'neutral' ? NEUTRAL : HOSTILE);
       e.lvlText = this.label(0, 0, '', '#fff', 9e6, 20);
       return e;
@@ -747,7 +784,11 @@ class WorldScene extends Phaser.Scene {
       e.air = x[9]; e.ax = x[10]; e.ay = x[11]; e.provoked = x[12];
     });
     const pk = W.pickups;
-    const simple = (code, x, y, scale = SC * 0.8, tint = null) => this.makeEnt(code, x, y, { scale: scale / SC, tint });
+    const simple = (code, x, y, scale = SC * 0.8, tint = null) => {
+      const e = this.makeEnt(code, x, y, { scale: scale / SC, tint });
+      e.spr.setInteractive().setData('loot', true);
+      return e;
+    };
     this.syncMap(this.ents.drops, s.d, (d) => d[0], (d) => simple(d[1] === 'coin' ? pk.coin : pk.heart, d[2], d[3], 1.4), (e, d) => { e.tx = d[2]; e.ty = d[3]; e.bob = true; });
     this.syncMap(this.ents.items, s.i, (i) => `${i[0]}`, (i) => {
       const e = simple(i[1] === 'shard' ? pk.shard : (W.items[i[1]]?.sprite ?? pk.chest), i[2], i[3], 2);
