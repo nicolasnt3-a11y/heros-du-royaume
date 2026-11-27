@@ -1,73 +1,87 @@
-// Rendu isométrique du monde (Kenney Retro Fantasy Kit + sprites pixel-art), contrôles, effets, lumières.
-// La simulation reste en coordonnées « vue de dessus » (TILE = 16 px) ; l'affichage est projeté en 2:1.
-import { TILE, SHEETS, decode, cell, flagOpen, solidGrid, boxFree, hash2, heroStats, questState, npcVisible, levelColor } from './world.js';
-import { SFX, audio, play, music } from './audio.js';
-import { hexToInt, renderCustomLayers } from './sprites.js';
+// Moteur 3D PBR temps réel (Three.js + glTF/GLB Draco & KTX2, ombres dynamiques, cycle jour/nuit, météo 3D).
+// 100 % compatible avec sim.js (coordonnées monde 2D en pixels, TILE = 16 px -> 1 unité 3D = 1 tuile).
+import * as THREE from 'three';
+import { TILE, cell, flagOpen, solidGrid, boxFree, hash2, heroStats, questState, npcVisible, levelColor } from './world.js';
+import { play, music } from './audio.js';
 import { CURSORS } from './cursors.js';
+import { Assets3D } from './assets3d.js';
 
 const ALLY_KINDS = new Set(['healTarget', 'bubble', 'absorb', 'feather', 'heal']);
 const PLAYER_NAME = '#8ff09a';
 const HOSTILE = '#ff7a66';
 const NEUTRAL = '#ffe36b';
-const FONT = 'Fredoka, Nunito, "Segoe UI", sans-serif';
-const HX = 25, HY = 12.5;            // demi-largeur / demi-hauteur d'une case isométrique (px)
-const SC = 2;                        // échelle des sprites 16 px dans le monde isométrique
-const ERX = Math.SQRT2 * HX / TILE;  // un cercle de rayon r (monde) -> ellipse r*ERX × r*ERY
-const ERY = Math.SQRT2 * HY / TILE;
-const CHUNK = 16;
 const now = () => performance.now() / 1000;
 
-export function iso(wx, wy) { return { x: ((wx - wy) / TILE) * HX, y: ((wx + wy) / TILE) * HY }; }
-export function fromIso(sx, sy) { return { x: ((sx / HX + sy / HY) / 2) * TILE, y: ((sy / HY - sx / HX) / 2) * TILE }; }
-const depthOf = (wx, wy) => ((wx + wy) / TILE) * 10;
-
-// ambiance visuelle par biome (directives #10 et #12)
-const GRADES = {
-  warm: { sat: 0.15, bright: 1.05, tint: [1.08, 1.0, 0.86] },
-  night: { sat: -0.25, bright: 0.85, tint: [0.78, 0.82, 1.12] },
-  swamp: { sat: -0.2, bright: 0.92, tint: [0.92, 1.04, 0.9] },
-  lush: { sat: 0.25, bright: 1.0, tint: [0.92, 1.06, 0.92] },
-  cold: { sat: -0.1, bright: 1.08, tint: [0.94, 1.0, 1.1] },
-  ember: { sat: 0.1, bright: 0.95, tint: [1.12, 0.92, 0.85] },
+const WEATHER_NAMES = {
+  clear: 'Ensoleillé', rain: 'Pluie douce', storm: 'Orage', snow: 'Flocons',
+  blizzard: 'Blizzard', wind: 'Brise', fireflies: 'Lucioles', fog: 'Brouillard',
+  mist: 'Brume', embers: 'Braises',
 };
 
-const WEATHER_NAMES = {
-  clear: 'Ensoleillé',
-  rain: 'Pluie douce',
-  storm: 'Orage',
-  snow: 'Flocons',
-  blizzard: 'Blizzard',
-  wind: 'Brise de vent',
-  fireflies: 'Lucioles',
-  fog: 'Brouillard',
-  mist: 'Brume',
-  embers: 'Braises',
+const BIOME_FOG = {
+  town: 0x87b8d8, westfall: 0xc9b184, duskwood: 0x1d2536, swamp: 0x3b4938,
+  jungle: 0x2c6848, snow: 0xcfe2f5, volcano: 0x3d1c16, dungeon: 0x1a1528, interior: 0x241a14,
+};
+
+const PROJ_COLOR = {
+  arrow: 0xf5deb3, arrowrain: 0xf5deb3, bolt: 0xd8a8ff, fireball: 0xff7b29,
+  spark: 0xfff6a0, shadow: 0xa06aff, leaf: 0x7ee081, petfire: 0xffb36a,
+  star: 0xfff27a, bubble: 0x8fd8ff, burp: 0x9cff8a, soot: 0x453b58,
+};
+
+const ENEMY_STYLE = {
+  slime: { model: 'slime', tint: '#4ade80', scale: 0.9 },
+  slimeb: { model: 'slime', tint: '#38bdf8', scale: 0.95 },
+  slimev: { model: 'slime', tint: '#c084fc', scale: 1.0 },
+  champi: { model: 'mushroom', tint: null, scale: 1.1 },
+  bat: { model: 'bat', tint: '#4c1d95', scale: 0.95, fly: 1.4 },
+  batgold: { model: 'bat', tint: '#facc15', scale: 1.05, fly: 1.45 },
+  mouette: { model: 'bat', tint: '#f8fafc', scale: 0.95, fly: 1.5 },
+  aigle: { model: 'bat', tint: '#92400e', scale: 1.25, fly: 1.65 },
+  koning: { model: 'toad', tint: null, scale: 1.75 },
+  grigri: { model: 'dragon', tint: null, scale: 1.85, fly: 0.45 },
+  lapin: { model: 'quadruped', tint: '#f1f5f9', scale: 0.65 },
+  mulot: { model: 'quadruped', tint: '#a8a29e', scale: 0.55 },
+  renardeau: { model: 'quadruped', tint: '#ea580c', scale: 0.78 },
+  loup: { model: 'quadruped', tint: '#64748b', scale: 1.0 },
+  loupo: { model: 'quadruped', tint: '#312e81', scale: 1.05 },
+  loupb: { model: 'quadruped', tint: '#e2e8f0', scale: 1.08 },
+  cerf: { model: 'quadruped', tint: '#b45309', scale: 1.15 },
+  sanglier: { model: 'quadruped', tint: '#57534e', scale: 0.95 },
+  coyote: { model: 'quadruped', tint: '#d97706', scale: 0.95 },
+  panthere: { model: 'quadruped', tint: '#1e1b2e', scale: 1.1 },
+  ours: { model: 'quadruped', tint: '#78350f', scale: 1.35 },
+  araignee: { model: 'slime', tint: '#1e1b2e', scale: 0.95 },
+  crabe: { model: 'slime', tint: '#ef4444', scale: 0.85 },
+  crapaud: { model: 'toad', tint: '#4d7c0f', scale: 0.8 },
+  serpent: { model: 'slime', tint: '#16a34a', scale: 0.85 },
+  fantome: { model: 'slime', tint: '#bae6fd', scale: 1.05, fly: 0.7 },
+  sootghost: { model: 'slime', tint: '#334155', scale: 1.1, fly: 0.7 },
+  golemh: { model: 'rock', tint: '#d97706', scale: 1.5 },
+  golemg: { model: 'rock', tint: '#93c5fd', scale: 1.6 },
+  gardien: { model: 'rock', tint: '#10b981', scale: 1.55 },
+  ancestral: { model: 'rock', tint: '#a855f7', scale: 1.65 },
+  demon: { model: 'dragon', tint: '#dc2626', scale: 1.05 },
+  pirate: { model: 'humanoid', cloth: '#991b1b', hat: 'bandana', cls: 'rogue' },
+  dummy: { model: 'dummy', scale: 1.0 },
 };
 
 export function createGame(world, net, hud, getHero) {
-  const scene = new WorldScene(world, net, hud, getHero);
-  const phaser = new Phaser.Game({
-    type: Phaser.AUTO, parent: 'game', pixelArt: true, roundPixels: true, backgroundColor: '#0d0918',
-    scale: { mode: Phaser.Scale.RESIZE, width: window.innerWidth, height: window.innerHeight },
-    scene: [scene],
-  });
+  const scene = new World3D(world, net, hud, getHero);
+  scene.init();
   return {
     onNet: (m) => scene.onNet(m),
     scene,
-    destroy: () => {
-      scene.cleanup?.();
-      audio.scene = null;
-      phaser.destroy(true);
-    },
+    destroy: () => scene.destroy(),
   };
 }
 
-class WorldScene extends Phaser.Scene {
+class World3D {
   constructor(world, net, hud, getHero) {
-    super('world');
     this.world = world; this.net = net; this.hud = hud; this.getHero = getHero;
     this.queue = [];
     this.ready = false;
+    this.destroyed = false;
     this.keys = new Set();
     this.pressed = new Set();
     this.cds = {};
@@ -78,122 +92,114 @@ class WorldScene extends Phaser.Scene {
     this.mouseAimT = -9;
     this.snap = null;
     this.combatT = -99;
-    this.weatherTimer = 0;
-    this.currentWeather = 'clear';
-    this.lightningTimer = 12;
+    this.bossT = -99;
+    this.camDist = 12.5;
+    this.shakeT = 0;
+    this.shakeAmt = 0;
+    this.t = 0;
     this.dayInfo = { hour: 12, min: 0, phase: 'day', icon: '☀️', isNight: false };
-    this.weatherUpdateT = 0;
-  }
-
-  preload() {
-    for (const s of SHEETS) this.load.spritesheet(s.key, `assets/${s.key}.png`, { frameWidth: s.size, frameHeight: s.size, spacing: s.spacing });
-    this.load.spritesheet('iso', 'assets/iso.png', { frameWidth: 96, frameHeight: 96 });
-    this.load.json('isoIndex', 'shared/iso.json');
-    for (const n of SFX) this.load.audio(n, `assets/sfx/${n}.ogg`);
-  }
-
-  create() {
-    audio.scene = this;
-    this.isoIndex = this.cache.json.get('isoIndex');
-    this.makeTextures();
-    this.tele = this.add.graphics().setDepth(-5e5 + 1);
-    this.arrow = this.add.graphics().setDepth(9e6);
-    this.particles = this.add.particles(0, 0, 'dot', {
-      speed: { min: 25, max: 90 }, lifespan: 550, scale: { start: 1.1, end: 0 }, alpha: { start: 1, end: 0 }, emitting: false,
-    }).setDepth(8e6);
-    this.ents = { players: new Map(), enemies: new Map(), drops: new Map(), items: new Map(), nodes: new Map(), secrets: new Map(),
-      projs: new Map(), eprojs: new Map(), areas: new Map(), pets: new Map(), npcs: new Map() };
+    this.currentWeather = 'clear';
+    this.ents = {
+      players: new Map(), enemies: new Map(), drops: new Map(), items: new Map(),
+      nodes: new Map(), secrets: new Map(), projs: new Map(), eprojs: new Map(),
+      areas: new Map(), pets: new Map(), npcs: new Map(),
+    };
+    this.fxObjs = [];
     this.floaters = [];
+    this.pointerNdc = new THREE.Vector2(99, 99);
+    this.raycaster = new THREE.Raycaster();
+    this.groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    this._v3 = new THREE.Vector3();
+    this._hitPt = new THREE.Vector3();
+  }
+
+  async init() {
+    const parent = document.getElementById('game');
+    this.labelsRoot = document.getElementById('labels-3d');
+    if (!this.labelsRoot) {
+      this.labelsRoot = document.createElement('div');
+      this.labelsRoot.id = 'labels-3d';
+      parent.appendChild(this.labelsRoot);
+    }
+    this.labelsRoot.innerHTML = '';
+
+    // Renderer PBR haute qualité
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    parent.prepend(this.renderer.domElement);
+
+    // Scène & Caméra 3D
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x87b8d8);
+    this.scene.fog = new THREE.FogExp2(0x87b8d8, 0.014);
+
+    this.camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.5, 160);
+    this.camera.position.set(12, 14, 12);
+
+    // Lumières PBR (soleil/lune + ciel/sol)
+    this.hemi = new THREE.HemisphereLight(0xdbeafe, 0x3f4f3c, 0.85);
+    this.scene.add(this.hemi);
+
+    this.sun = new THREE.DirectionalLight(0xfff4d6, 1.85);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.camera.near = 1;
+    this.sun.shadow.camera.far = 70;
+    const sc = 22;
+    this.sun.shadow.camera.left = -sc; this.sun.shadow.camera.right = sc;
+    this.sun.shadow.camera.top = sc; this.sun.shadow.camera.bottom = -sc;
+    this.sun.shadow.bias = -0.0005;
+    this.scene.add(this.sun);
+    this.scene.add(this.sun.target);
+
+    // Groupes organisés
+    this.zoneGroup = new THREE.Group();
+    this.entGroup = new THREE.Group();
+    this.fxGroup = new THREE.Group();
+    this.weatherGroup = new THREE.Group();
+    this.scene.add(this.zoneGroup, this.entGroup, this.fxGroup, this.weatherGroup);
+
+    // Flèche guide 3D dorée autour du héros
+    const arrowGeo = new THREE.ConeGeometry(0.24, 0.65, 6);
+    arrowGeo.rotateX(Math.PI / 2);
+    this.guideArrow = new THREE.Mesh(arrowGeo, new THREE.MeshStandardMaterial({
+      color: 0xffd166, emissive: 0xffb703, emissiveIntensity: 0.7, roughness: 0.25, metalness: 0.5,
+    }));
+    this.guideArrow.visible = false;
+    this.scene.add(this.guideArrow);
+
+    // Anneau de sélection cible
+    this.selRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.55, 0.72, 24).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xff5a5f, side: THREE.DoubleSide, transparent: true, opacity: 0.9 }),
+    );
+    this.selRing.position.y = 0.04;
+    this.selRing.visible = false;
+    this.scene.add(this.selRing);
+
+    // Chargement des modèles .glb (Draco + KTX2 ready)
+    this.assets = new Assets3D(this.renderer);
+    await this.assets.loadAll();
+    if (this.destroyed) return;
+
     this.setupInput();
-    this.scale.on('resize', () => this.applyZoom());
-    try {
-      this.vignette = this.cameras.main.postFX.addVignette(0.5, 0.5, 0.95, 0.25);
-      this.grade = this.cameras.main.postFX.addColorMatrix();
-    } catch (e) { /* rendu Canvas : pas d'effets */ }
     this.ready = true;
     this.hud.attach(this);
     for (const m of this.queue.splice(0)) this.onNet(m);
+
+    this._lastT = performance.now();
+    this._raf = requestAnimationFrame((ts) => this.loop(ts));
   }
 
-  makeTextures() {
-    const g = this.make.graphics({ x: 0, y: 0 }, false);
-    g.fillStyle(0xffffff).fillCircle(4, 4, 4).generateTexture('dot', 8, 8).clear();
-    g.destroy();
-    const light = this.textures.createCanvas('light', 128, 128);
-    const ctx = light.getContext();
-    const grd = ctx.createRadialGradient(64, 64, 2, 64, 64, 64);
-    grd.addColorStop(0, 'rgba(255,255,255,1)'); grd.addColorStop(0.55, 'rgba(255,255,255,.65)'); grd.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = grd; ctx.fillRect(0, 0, 128, 128); light.refresh();
-  }
-
-  isoFrame(name, v = 0) {
-    const f = this.isoIndex.frames;
-    if (f[`t-${name}-0`] != null) return f[`t-${name}-${v % 3}`];
-    if (f[`${name}-0`] != null) return f[`${name}-${v % 2}`] ?? f[`${name}-0`];
-    return f[name];
-  }
-
-  // ------------------------------------------------------------ animation articulée (directive #13)
-  // À partir d'un sprite 16×16 : tête, bras et jambes découpés et déplacés pour créer respiration, marche et attaque.
-  animKey(code, custom = null) {
-    const { key, frame, sheet } = decode(code);
-    if (sheet.size !== 16) return null;
-    const cHash = custom ? `${custom.skin || ''}_${custom.hair || ''}_${custom.hairColor || ''}_${custom.clothColor || ''}_${custom.hat || ''}`.replace(/#/g, '') : '';
-    const k = cHash ? `anim-${code}-${cHash}` : `anim-${code}`;
-    if (this.textures.exists(k)) return k;
-    const src = this.textures.getFrame(key, frame);
-    const tmp = document.createElement('canvas');
-    tmp.width = 16; tmp.height = 16;
-    const tc = tmp.getContext('2d');
-    tc.drawImage(src.source.image, src.cutX, src.cutY, 16, 16, 0, 0, 16, 16);
-    if (custom) renderCustomLayers(tc, custom);
-    const px = tc.getImageData(0, 0, 16, 16).data;
-    const canvas = document.createElement('canvas');
-    canvas.width = 16 * 7; canvas.height = 16;
-    const ctx = canvas.getContext('2d');
-    const region = (x, y) => {
-      if (y <= 6) return 'head';
-      if (y >= 12) return x < 8 ? 'legL' : 'legR';
-      if (x <= 4) return 'armL';
-      if (x >= 11) return 'armR';
-      return 'body';
-    };
-    const FR = [
-      {},                                                            // repos 1
-      { head: [0, 1], armL: [0, 1], armR: [0, 1] },                  // repos 2 (respiration)
-      { head: [0, 1], legL: [0, -2], armL: [1, 1], armR: [-1, -1] }, // marche 1
-      { head: [0, 0], legL: [0, -1], legR: [0, 0] },                 // marche 2
-      { head: [0, 1], legR: [0, -2], armL: [-1, -1], armR: [1, 1] }, // marche 3
-      { head: [0, 0], legR: [0, -1] },                               // marche 4
-      { head: [1, 0], armR: [3, -1], armL: [0, 1] },                 // attaque
-    ];
-    FR.forEach((moves, fi) => {
-      const out = ctx.createImageData(16, 16);
-      const put = (x, y, i) => {
-        if (x < 0 || y < 0 || x > 15 || y > 15) return;
-        const o = (y * 16 + x) * 4;
-        out.data[o] = px[i]; out.data[o + 1] = px[i + 1]; out.data[o + 2] = px[i + 2]; out.data[o + 3] = px[i + 3];
-      };
-      for (const layer of ['still', 'moving']) {
-        for (let y = 0; y < 16; y++) {
-          for (let x = 0; x < 16; x++) {
-            const i = (y * 16 + x) * 4;
-            if (!px[i + 3]) continue;
-            const m = moves[region(x, y)];
-            if ((layer === 'still') === !!m) continue;
-            put(x + (m ? m[0] : 0), y + (m ? m[1] : 0), i);
-          }
-        }
-      }
-      ctx.putImageData(out, fi * 16, 0);
-    });
-    const tex = this.textures.addCanvas(k, canvas);
-    for (let i = 0; i < 7; i++) tex.add(i, 0, i * 16, 0, 16, 16);
-    return k;
-  }
-
-  // ------------------------------------------------------------ entrées
+  // ------------------------------------------------------------ entrées & curseurs
   setupInput() {
+    const cv = this.renderer.domElement;
     const block = ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'];
     this._onKeyDown = (e) => {
       if (e.target.tagName === 'INPUT') return;
@@ -203,75 +209,87 @@ class WorldScene extends Phaser.Scene {
       if (this.hud.onKey(e.code)) this.pressed.delete(e.code);
     };
     this._onKeyUp = (e) => this.keys.delete(e.code);
-    this._onBlur = () => this.keys.clear();
+    this._onBlur = () => { this.keys.clear(); this.mouseDown = false; };
+    this._onResize = () => {
+      this.camera.aspect = window.innerWidth / window.innerHeight;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+    };
+    this._onWheel = (e) => {
+      if (this.hud.blocking()) return;
+      this.camDist = Math.max(7, Math.min(20, this.camDist + Math.sign(e.deltaY) * 1.1));
+    };
+    this._onMove = (e) => {
+      const r = cv.getBoundingClientRect();
+      this.pointerNdc.x = ((e.clientX - r.left) / r.width) * 2 - 1;
+      this.pointerNdc.y = -((e.clientY - r.top) / r.height) * 2 + 1;
+      this.mouseAimT = now();
+      this.updateHoverCursor();
+    };
+    this._onDown = (e) => {
+      if (e.target !== cv) return;
+      music.unlock();
+      if (this.hud.blocking()) return;
+      this._onMove(e);
+      const hit = this.pickEntity();
+      if (hit?.kind === 'npc') { this.talkTo(hit.id); return; }
+      if (hit?.kind === 'ally') { this.setAllyTarget(this.allyTarget === hit.id ? null : hit.id); return; }
+      if (hit?.kind === 'enemy') this.setTarget({ type: 'enemy', id: hit.id });
+      if (e.button === 0) { this.mouseDown = true; this.mouseAimT = now(); }
+    };
+    this._onUp = () => { this.mouseDown = false; };
+    this._onCtx = (e) => e.preventDefault();
+
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
     window.addEventListener('blur', this._onBlur);
-    this.input.on('pointerdown', (p, over) => {
-      music.unlock();
-      if (this.hud.blocking()) return;
-      const hit = over.find((o) => o.getData('enemy') != null || o.getData('npc') || o.getData('ally'));
-      if (hit?.getData('npc')) { this.talkTo(hit.getData('npc')); return; }
-      if (hit?.getData('ally')) { this.setAllyTarget(this.allyTarget === hit.getData('ally') ? null : hit.getData('ally')); return; }
-      if (hit?.getData('enemy') != null) this.setTarget({ type: 'enemy', id: hit.getData('enemy') });
-      if (p.leftButtonDown()) { this.mouseDown = true; this.mouseAimT = now(); }
-    });
-    this.input.on('pointerup', () => { this.mouseDown = false; });
-    this.input.on('pointermove', (p, over) => {
-      this.mouseAimT = now();
-      this.updateCursor(over);
-    });
-    this.input.mouse?.disableContextMenu();
+    window.addEventListener('resize', this._onResize);
+    cv.addEventListener('wheel', this._onWheel, { passive: true });
+    cv.addEventListener('pointermove', this._onMove);
+    cv.addEventListener('pointerdown', this._onDown);
+    window.addEventListener('pointerup', this._onUp);
+    cv.addEventListener('contextmenu', this._onCtx);
     this.setCursor('default');
   }
 
   setCursor(kind) {
     if (this._cursorKind === kind) return;
     this._cursorKind = kind;
-    const cv = this.game?.canvas;
+    const cv = this.renderer?.domElement;
     if (cv) cv.style.cursor = CURSORS[kind] || CURSORS.default;
   }
 
-  updateCursor(over = []) {
-    if (this.hud.blocking()) { this.setCursor('default'); return; }
-    let kind = 'default';
-    for (const o of over) {
-      const eid = o.getData?.('enemy');
-      if (eid != null) {
-        const e = this.ents?.enemies.get(eid);
-        if (e && !(e.flags & 256)) { kind = 'enemy'; break; }
-      }
-      const nid = o.getData?.('npc');
-      if (nid) {
-        const npc = this.world.npcById[nid];
-        kind = npc?.shop ? 'shop' : 'npc';
-        break;
-      }
-      if (o.getData?.('ally')) { kind = 'ally'; break; }
-      if (o.getData?.('loot')) { kind = 'loot'; }
+  pickEntity() {
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    const targets = [];
+    for (const e of this.ents.enemies.values()) if (e.mesh && !(e.flags & 256)) targets.push(e.mesh);
+    for (const e of this.ents.npcs.values()) if (e.mesh) targets.push(e.mesh);
+    for (const [pid, e] of this.ents.players) if (pid !== this.myPid && e.mesh) targets.push(e.mesh);
+    for (const g of [this.ents.items, this.ents.secrets, this.ents.drops, this.ents.nodes]) {
+      for (const e of g.values()) if (e.mesh) targets.push(e.mesh);
     }
-    this.setCursor(kind);
+    const hits = this.raycaster.intersectObjects(targets, true);
+    for (const h of hits) {
+      let cur = h.object;
+      while (cur && !cur.userData.pickKind) cur = cur.parent;
+      if (cur?.userData.pickKind) return { kind: cur.userData.pickKind, id: cur.userData.pickId };
+    }
+    return null;
   }
 
-  cleanup() {
-    if (this._onKeyDown) window.removeEventListener('keydown', this._onKeyDown);
-    if (this._onKeyUp) window.removeEventListener('keyup', this._onKeyUp);
-    if (this._onBlur) window.removeEventListener('blur', this._onBlur);
-    this._onKeyDown = this._onKeyUp = this._onBlur = null;
-    if (this.game?.canvas) this.game.canvas.style.cursor = '';
-    this.keys.clear();
-    this.pressed.clear();
+  updateHoverCursor() {
+    if (this.hud.blocking()) { this.setCursor('default'); return; }
+    const hit = this.pickEntity();
+    if (!hit) { this.setCursor('default'); return; }
+    if (hit.kind === 'enemy') this.setCursor('enemy');
+    else if (hit.kind === 'npc') this.setCursor(this.world.npcById[hit.id]?.shop ? 'shop' : 'npc');
+    else if (hit.kind === 'ally') this.setCursor('ally');
+    else if (hit.kind === 'loot') this.setCursor('loot');
+    else this.setCursor('default');
   }
 
   setTarget(t) { this.target = t; this.hud.refreshTarget?.(); }
   setAllyTarget(pid) { this.allyTarget = pid; this.target = pid ? { type: 'player', id: pid } : null; this.hud.refreshTarget?.(); }
-
-  applyZoom() {
-    const w = this.scale.width, h = this.scale.height;
-    const z = Math.max(1, Math.min(2.5, Math.round(Math.min(w / 820, h / 520) * 2) / 2));
-    this.cameras.main.setZoom(z);
-    this.makeFog();
-  }
 
   // ------------------------------------------------------------ réseau
   onNet(m) {
@@ -283,15 +301,14 @@ class WorldScene extends Phaser.Scene {
         break;
       case 'tp':
         if (m.zone !== this.zoneId) this.buildZone(m.zone);
-        if (m.dash && this.meEnt) this.tweens.add({ targets: this.me, x: m.x, y: m.y, duration: 120 });
-        else this.placeMe(m.x, m.y);
+        this.placeMe(m.x, m.y);
         this.pendingZone = false;
         break;
       case 'state': if (m.z === this.zoneId) { this.snap = m; this.applySnapshot(m); } break;
       case 'party': {
         const before = JSON.stringify(this.party.flags);
         this.party = m.party;
-        if (before !== JSON.stringify(m.party.flags)) this.buildZone(this.zoneId, true);
+        if (before !== JSON.stringify(this.party.flags)) this.buildZone(this.zoneId, true);
         this.refreshNpcs();
         break;
       }
@@ -299,7 +316,7 @@ class WorldScene extends Phaser.Scene {
       case 'fx': this.handleFx(m); break;
       case 'hurt':
         this.me.kx = m.kx * 140 * (m.k ?? 1); this.me.ky = m.ky * 140 * (m.k ?? 1);
-        this.cameras.main.shake(120, 0.004); this.combatT = now();
+        this.shake(0.16, 0.35); this.combatT = now();
         break;
       case 'dialog': case 'puzzle': case 'shop': this.pendingZone = false; break;
       default:
@@ -308,8 +325,21 @@ class WorldScene extends Phaser.Scene {
 
   stats() { return heroStats(this.world, this.getHero(), this.myState()?.[14] || null); }
   myState() { return this.snap?.p.find((p) => p[0] === this.myPid); }
+  shake(dur, amt) { this.shakeT = Math.max(this.shakeT, dur); this.shakeAmt = Math.max(this.shakeAmt, amt); }
 
-  // ------------------------------------------------------------ construction d'une zone en isométrique
+  // ------------------------------------------------------------ construction 3D d'une zone
+  clearGroup(g) {
+    while (g.children.length) {
+      const o = g.children[0];
+      g.remove(o);
+      o.traverse?.((c) => {
+        if (c.isMesh) {
+          c.geometry?.dispose?.();
+        }
+      });
+    }
+  }
+
   buildZone(zid, keepEntities = false) {
     const changed = zid !== this.zoneId;
     this.zoneId = zid;
@@ -323,47 +353,42 @@ class WorldScene extends Phaser.Scene {
       if (this.meEnt) this.ents.players.set(this.myPid, this.meEnt);
       this.snap = null;
     }
-    for (const c of this.chunks || []) c.objs.forEach((o) => o.destroy());
-    this.static?.forEach((o) => o.destroy());
-    this.weather?.forEach((o) => o.destroy());
-    this.chunks = []; this.static = []; this.weather = []; this.lights = [];
+
+    this.clearGroup(this.zoneGroup);
+    this.clearGroup(this.weatherGroup);
+    this.zoneLights = [];
+
     const z = this.zone;
     const W = this.world;
-    const isoCfg = W.iso[z.legend];
+    const isoCfg = W.iso[z.legend] || W.iso.town;
     const flags = this.party.flags;
-    const chunkOf = new Map();
-    const addObj = (tx, ty, o) => {
-      const k = `${Math.floor(tx / CHUNK)},${Math.floor(ty / CHUNK)}`;
-      let c = chunkOf.get(k);
-      if (!c) {
-        const cx = Math.floor(tx / CHUNK) * CHUNK, cy = Math.floor(ty / CHUNK) * CHUNK;
-        const a = iso(cx * TILE, cy * TILE), b = iso((cx + CHUNK) * TILE, (cy + CHUNK) * TILE);
-        const l = iso(cx * TILE, (cy + CHUNK) * TILE), r = iso((cx + CHUNK) * TILE, cy * TILE);
-        c = { objs: [], x0: l.x - 64, x1: r.x + 64, y0: a.y - 160, y1: b.y + 64, vis: true };
-        chunkOf.set(k, c); this.chunks.push(c);
-      }
-      c.objs.push(o);
-      return o;
-    };
-    const ground = (tx, ty, frame) => {
-      const p = iso((tx + 0.5) * TILE, (ty + 0.5) * TILE);
-      return addObj(tx, ty, this.add.image(p.x, p.y, 'iso', frame).setOrigin(0.5, 0.75).setDepth(-1e6 + tx + ty));
-    };
-    const object = (tx, ty, frame, lift = 0, dd = 0) => {
-      const p = iso((tx + 0.5) * TILE, (ty + 0.5) * TILE);
-      return addObj(tx, ty, this.add.image(p.x, p.y - lift, 'iso', frame).setOrigin(0.5, 0.75).setDepth(depthOf((tx + 0.5) * TILE, (ty + 0.5) * TILE) + 4 + dd));
-    };
-    const billboard = (tx, ty, code, scale = SC, tint = null) => {
-      const { key, frame, sheet } = decode(code);
-      const p = iso((tx + 0.5) * TILE, (ty + 0.5) * TILE);
-      const img = this.add.image(p.x, p.y + 2, key, frame).setOrigin(0.5, sheet.size === 32 ? 0.95 : 0.9).setScale(scale).setDepth(depthOf((tx + 0.5) * TILE, (ty + 0.5) * TILE) + 3);
-      if (tint) img.setTint(hexToInt(tint));
-      return addObj(tx, ty, img);
-    };
-    const stampAt = new Map();
+
+    // Collecter les tuiles par matériau pour utiliser InstancedMesh (ultra rapide : 60 FPS)
+    const buckets = { ground: [], path: [], bridge: [], water: [], lava: [], wall: [] };
+    const stampDone = new Set();
+
+    // Maisons / bâtiments 3D complets
+    const stampCells = new Set();
     for (const st of z.stamps) {
-      W.stamps[st.s].forEach((row, yy) => row.forEach((code, xx) => stampAt.set(`${st.x + xx},${st.y + yy}`, { st, xx, yy, code })));
+      const rows = W.stamps[st.s];
+      rows.forEach((row, yy) => row.forEach((_, xx) => stampCells.add(`${st.x + xx},${st.y + yy}`)));
+      const bName = W.buildings[st.s] ? (st.s === 'house_grey' ? 'house_grey' : 'house_red') : null;
+      if (bName) {
+        const m = this.assets.cloneModel(bName);
+        const cx = st.x + rows[0].length / 2;
+        const cz = st.y + rows.length / 2;
+        m.position.set(cx, 0, cz);
+        const sx = Math.max(0.9, rows[0].length / 2.5);
+        const sz = Math.max(0.9, rows.length / 2.1);
+        m.scale.set(sx, 1.15, sz);
+        this.zoneGroup.add(m);
+        stampDone.add(st);
+      }
     }
+
+    const treeModel = z.legend === 'snow' || z.legend === 'duskwood' ? 'tree_pine'
+      : z.legend === 'jungle' || z.id === 'cove' ? 'tree_palm' : 'tree_oak';
+
     for (let y = 0; y < z.h; y++) {
       for (let x = 0; x < z.w; x++) {
         const ch = z.rows[y][x];
@@ -371,298 +396,190 @@ class WorldScene extends Phaser.Scene {
         const v = hash2(x, y);
         if (isoCfg.void && ch === isoCfg.void) continue;
         const open = flagOpen(flags, c);
-        let t;
-        if (W.bridges[ch] && (!c.gate || open)) t = W.bridges[ch];
-        else if (c.water || c.lava || (c.gate && !open && W.bridges[ch])) t = isoCfg.water;
-        else if (isoCfg.floors?.[ch]) t = isoCfg.floors[ch];
-        else if (isoCfg.fields?.[ch]) t = isoCfg.fields[ch];
-        else if (ch === ':' || (c.g?.[0] === 25 && !c.d)) t = isoCfg.path;
-        else t = isoCfg.ground === 'grass' ? (v % 5 === 0 ? 'grass2' : 'grass') : isoCfg.ground;
-        ground(x, y, this.isoFrame(t, v));
-        const sa = stampAt.get(`${x},${y}`);
-        if (sa) {
-          const b = W.buildings[sa.st.s];
-          if (b) {
-            const rows = W.stamps[sa.st.s].length;
-            const doorCell = sa.yy === rows - 1 && sa.xx === 1;
-            object(x, y, this.isoFrame(doorCell ? b[1] : b[0]));
-            const h = this.isoIndex.heights[b[0]] || 56;
-            object(x, y, this.isoFrame(b[2]), h - 24, 2);
-          } else {
-            billboard(x, y, sa.code, SC);
-          }
-          continue;
-        }
-        const objName = isoCfg.objects[ch];
-        if (objName) {
-          const f = c.gate && open ? null : this.isoFrame(objName);
-          if (f != null) {
-            const o = object(x, y, f);
-            if (objName.startsWith('tree') || objName.startsWith('shrub')) o.setScale(0.9 + (v % 5) * 0.06).setFlipX(v % 2 === 0);
-          }
-          if (c.gate && open && c.dOpen != null) billboard(x, y, c.dOpen);
+        const cx = x + 0.5, cz = y + 0.5;
+
+        if (W.bridges[ch] && (!c.gate || open)) {
+          buckets.bridge.push([cx, 0.04, cz]);
+        } else if (c.lava) {
+          buckets.lava.push([cx, -0.18, cz]);
+        } else if (c.water || (c.gate && !open && W.bridges[ch])) {
+          buckets.water.push([cx, -0.14, cz]);
+        } else if (ch === ':' || (c.g?.[0] === 25 && !c.d)) {
+          buckets.path.push([cx, 0.01, cz]);
         } else {
-          const d = open && c.dOpen != null ? c.dOpen : (c.gate && open ? null : c.d);
-          if (d != null) billboard(x, y, d, c.s ? SC : 1.6);
+          buckets.ground.push([cx, 0, cz]);
         }
-        if (c.glow) {
-          const p = iso((x + 0.5) * TILE, (y + 0.5) * TILE);
-          const col = c.light ? hexToInt(c.light) : 0x8fe8ff;
-          const g = this.add.image(p.x, p.y - 8, 'light').setScale(0.5).setTint(col).setAlpha(0.45).setBlendMode('ADD').setDepth(depthOf((x + 0.5) * TILE, (y + 0.5) * TILE) + 6);
-          this.tweens.add({ targets: g, alpha: 0.18, duration: 1100 + (v % 900), yoyo: true, repeat: -1 });
-          addObj(x, y, g);
-          this.lights.push({ x: (x + 0.5) * TILE, y: (y + 0.5) * TILE, r: c.light ? 1.1 : 0.6 });
-        }
-        if (c.lava && v % 4 === 0) this.lights.push({ x: (x + 0.5) * TILE, y: (y + 0.5) * TILE, r: 0.7 });
-      }
-    }
-    for (const [lx, ly] of z.lilypads || []) {
-      const p = iso(lx * TILE, ly * TILE);
-      const pad = this.add.graphics().setDepth(-5e5);
-      pad.fillStyle(0x0d3d24, 0.9).fillEllipse(p.x, p.y + 3, 26 * ERX * 2.1, 26 * ERY * 2.1);
-      pad.fillStyle(0x3fae55, 1).fillEllipse(p.x, p.y, 26 * ERX * 2, 26 * ERY * 2);
-      pad.fillStyle(0x7fe07a, 1).fillEllipse(p.x - 10, p.y - 4, 22, 9);
-      this.static.push(pad);
-    }
-    for (const ex of z.exits) {
-      const p = iso((ex.x + ex.w / 2) * TILE, (ex.y + ex.h / 2) * TILE);
-      this.static.push(this.label(p.x, p.y - 26, `➜ ${ex.label}`, ex.door ? '#ffe9b0' : '#fff2c8', 9e6 - 1, 20));
-      if (ex.portal || ex.door) {
-        const g = this.add.image(p.x, p.y - 6, 'light').setScale(ex.portal ? 1.1 : 0.45).setTint(ex.portal ? 0x4fb8ff : 0xffd166).setBlendMode('ADD').setAlpha(0.6).setDepth(depthOf((ex.x + 0.5) * TILE, (ex.y + 0.5) * TILE) + 1);
-        this.tweens.add({ targets: g, alpha: 0.25, duration: 900, yoyo: true, repeat: -1 });
-        g.setVisible(!ex.needs || !!flags[ex.needs]);
-        this.static.push(g);
-      }
-    }
-    if (changed || !keepEntities) this.refreshNpcs(true);
-    this.setupWeather(z);
-    this.applyGrade(z);
-    const a = iso(0, z.h * TILE), b = iso(z.w * TILE, 0), c2 = iso(z.w * TILE, z.h * TILE);
-    this.cameras.main.setBounds(a.x - 200, -240, b.x - a.x + 400, c2.y + 480);
-    this.applyZoom();
-    this.cullT = 0;
-    if (changed) { this.hud.enterZone(z, this.party); music.setZone(z.music || 'village'); }
-  }
 
-  getDayInfo() {
-    // 1 journée complète virtuelle = 720 s réelles (12 minutes)
-    const sec = (Date.now() / 1000) % 720;
-    const ratio = sec / 720;
-    const hour = Math.floor(ratio * 24);
-    const min = Math.floor((ratio * 24 % 1) * 60);
-    let phase = 'day', icon = '☀️';
-    if (hour >= 5 && hour < 8) { phase = 'dawn'; icon = '🌅'; }
-    else if (hour >= 8 && hour < 18) { phase = 'day'; icon = '☀️'; }
-    else if (hour >= 18 && hour < 21) { phase = 'dusk'; icon = '🌇'; }
-    else { phase = 'night'; icon = '🌙'; }
-    return { hour, min, ratio, phase, icon, isNight: phase === 'night' };
-  }
+        if (stampCells.has(`${x},${y}`)) continue;
 
-  applyGrade(z) {
-    if (!this.grade || !z) return;
-    this.grade.reset();
-    const g = GRADES[z.grade] || { sat: 0, bright: 1, tint: [1, 1, 1] };
-    if (z.indoor) {
-      this.grade.saturate(0.12, true);
-      this.grade.brightness(1.04, true);
-      this.grade.multiply([1.08, 0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 0, 0.86, 0, 0, 0, 0, 0, 1, 0], true);
-      return;
-    }
-    const day = this.dayInfo || this.getDayInfo();
-    const h = day.hour + day.min / 60;
-    let satAdj = 0, brightAdj = 1, tAdj = [1, 1, 1];
-    if (h >= 5 && h < 8) {
-      // Aube : doré rosé doux
-      const p = (h - 5) / 3;
-      satAdj = 0.05;
-      brightAdj = 0.88 + 0.15 * p;
-      tAdj = [1.12, 0.98, 0.88];
-    } else if (h >= 8 && h < 18) {
-      // Plein jour
-      satAdj = 0.12;
-      brightAdj = 1.05;
-      tAdj = [1.02, 1.0, 0.98];
-    } else if (h >= 18 && h < 21) {
-      // Crépuscule : pourpre / orangé cuivré
-      const p = (h - 18) / 3;
-      satAdj = 0.15;
-      brightAdj = 1.0 - 0.28 * p;
-      tAdj = [1.16, 0.88, 0.96];
-    } else {
-      // Nuit : indigo étoilé
-      satAdj = -0.28;
-      brightAdj = 0.72;
-      tAdj = [0.72, 0.78, 1.15];
-    }
-    if (this.currentWeather === 'storm' || this.currentWeather === 'rain') {
-      brightAdj *= 0.88;
-      satAdj -= 0.1;
-    }
-    const finalSat = (g.sat || 0) + satAdj;
-    const finalBright = (g.bright || 1) * brightAdj;
-    const r = (g.tint?.[0] || 1) * tAdj[0];
-    const gg = (g.tint?.[1] || 1) * tAdj[1];
-    const b = (g.tint?.[2] || 1) * tAdj[2];
-    if (finalSat) this.grade.saturate(finalSat, true);
-    if (finalBright !== 1) this.grade.brightness(finalBright, true);
-    this.grade.multiply([r, 0, 0, 0, 0, 0, gg, 0, 0, 0, 0, 0, b, 0, 0, 0, 0, 0, 1, 0], true);
-  }
+        const objName = isoCfg.objects?.[ch];
+        if (c.gate && open) continue;
 
-  triggerLightning() {
-    music.thunder();
-    if (!this.flashRect) {
-      this.flashRect = this.add.rectangle(0, 0, 4000, 4000, 0xffffff, 0)
-        .setScrollFactor(0).setDepth(8.9e6);
-    }
-    this.flashRect.setAlpha(0.65);
-    this.tweens.add({ targets: this.flashRect, alpha: 0, duration: 340, ease: 'Quad.easeOut' });
-    this.cameras.main.shake(220, 0.0035);
-  }
-
-  setDynamicWeather(kind) {
-    this.currentWeather = kind;
-    this.weather?.forEach((o) => o.destroy());
-    this.weather = [];
-    const z = this.zone;
-    if (!z || z.indoor) return;
-    const w = this.scale.width, h = this.scale.height;
-    const add = (cfg) => { const e = this.add.particles(0, 0, 'dot', cfg).setScrollFactor(0).setDepth(8.5e6); this.weather.push(e); return e; };
-
-    if (kind === 'rain' || kind === 'storm') {
-      add({
-        x: { min: -100, max: w + 200 }, y: -20, lifespan: 1200,
-        speedY: { min: 420, max: 620 }, speedX: { min: -160, max: -90 },
-        scale: { min: 0.15, max: 0.4 }, alpha: { min: 0.4, max: 0.8 },
-        tint: 0xa8c8ff, frequency: kind === 'storm' ? 12 : 28, quantity: kind === 'storm' ? 3 : 2,
-      });
-    } else if (kind === 'snow' || kind === 'blizzard') {
-      add({
-        x: { min: -100, max: w + 100 }, y: -20, lifespan: 6000,
-        speedY: { min: kind === 'blizzard' ? 70 : 35, max: kind === 'blizzard' ? 140 : 75 },
-        speedX: { min: kind === 'blizzard' ? -120 : -25, max: kind === 'blizzard' ? -40 : 25 },
-        scale: { min: 0.25, max: 0.65 }, alpha: 0.85,
-        frequency: kind === 'blizzard' ? 20 : 40, quantity: kind === 'blizzard' ? 3 : 2,
-      });
-    } else if (kind === 'wind') {
-      add({
-        x: { min: -50, max: w + 50 }, y: { min: -50, max: h }, lifespan: 4500,
-        speedX: { min: -140, max: -80 }, speedY: { min: 25, max: 65 },
-        scale: { start: 0.4, end: 0.1 }, alpha: { start: 0.9, end: 0 },
-        tint: [0xa8d05a, 0xffd166, 0x82b842], frequency: 80,
-      });
-    } else if (kind === 'fireflies') {
-      add({
-        x: { min: 0, max: w }, y: { min: 0, max: h }, lifespan: 4000,
-        frequency: 140, scale: { start: 0.45, end: 0 }, alpha: { start: 1, end: 0 },
-        tint: 0xfff27a, blendMode: 'ADD', speedX: { min: -14, max: 14 }, speedY: { min: -14, max: 6 },
-      });
-    } else if (kind === 'embers') {
-      add({
-        x: { min: 0, max: w }, y: h + 10, lifespan: 5000, frequency: 60,
-        scale: { start: 0.5, end: 0 }, alpha: { start: 0.9, end: 0 },
-        tint: [0xff8a2a, 0xffd166], blendMode: 'ADD', speedY: { min: -75, max: -35 }, speedX: { min: -18, max: 18 },
-      });
-    } else if (kind === 'fog' || kind === 'mist') {
-      for (let i = 0; i < 6; i++) {
-        const f = this.add.image(Math.random() * w, Math.random() * h, 'light').setScrollFactor(0)
-          .setScale(5 + Math.random() * 3, 2.5).setAlpha(kind === 'fog' ? 0.16 : 0.1)
-          .setTint(kind === 'fog' ? 0xc8d8b0 : 0x9aa0d0).setDepth(8.4e6);
-        this.tweens.add({ targets: f, x: f.x + 200 - Math.random() * 400, duration: 14000 + Math.random() * 8000, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
-        this.weather.push(f);
-      }
-    }
-    this.applyGrade(this.zone);
-  }
-
-  setupWeather(z) {
-    if (z.indoor) {
-      this.setDynamicWeather('clear');
-      return;
-    }
-    this.setDynamicWeather(z.weather || 'clear');
-  }
-
-  updateWeather(dt) {
-    this.weatherUpdateT -= dt;
-    if (this.weatherUpdateT <= 0) {
-      this.weatherUpdateT = 0.5;
-      this.dayInfo = this.getDayInfo();
-      this.applyGrade(this.zone);
-      const name = WEATHER_NAMES[this.currentWeather] || 'Clair';
-      this.hud.updateWeatherClock?.(this.dayInfo, name);
-    }
-    // Évolution périodique de la météo en extérieur (toutes les ~110s)
-    if (!this.zone?.indoor) {
-      this.weatherTimer -= dt;
-      if (this.weatherTimer <= 0) {
-        this.weatherTimer = 90 + Math.random() * 60;
-        const optionsByLegend = {
-          town: ['clear', 'clear', 'rain', 'wind', 'storm'],
-          forest: ['clear', 'fireflies', 'rain', 'wind'],
-          westfall: ['clear', 'wind', 'rain', 'storm'],
-          duskwood: ['fog', 'mist', 'rain', 'storm'],
-          swamp: ['fog', 'rain', 'mist', 'storm'],
-          jungle: ['clear', 'rain', 'storm', 'mist'],
-          snow: ['snow', 'blizzard', 'clear'],
-          volcano: ['embers', 'storm', 'clear'],
-        };
-        const pool = optionsByLegend[this.zone?.legend] || ['clear', 'rain', 'wind'];
-        const next = pool[Math.floor(Math.random() * pool.length)];
-        if (next !== this.currentWeather) this.setDynamicWeather(next);
-      }
-      if (this.currentWeather === 'storm') {
-        this.lightningTimer -= dt;
-        if (this.lightningTimer <= 0) {
-          this.triggerLightning();
-          this.lightningTimer = 12 + Math.random() * 20;
+        if (objName?.startsWith('tree') || ch === 'T' || ch === 'F' || ch === 'P') {
+          const t = this.assets.cloneModel(treeModel);
+          const sc = 0.85 + (v % 5) * 0.08;
+          t.position.set(cx, 0, cz);
+          t.rotation.y = ((v % 12) / 12) * Math.PI * 2;
+          t.scale.setScalar(sc);
+          this.zoneGroup.add(t);
+        } else if (objName?.startsWith('shrub') || ch === 'b') {
+          const b = this.assets.cloneModel('bush');
+          b.position.set(cx, 0, cz);
+          b.rotation.y = (v % 7) * 0.9;
+          b.scale.setScalar(0.85 + (v % 3) * 0.15);
+          this.zoneGroup.add(b);
+        } else if (objName?.includes('rock') || objName?.includes('stone') || ch === 'R' || ch === '#') {
+          if (z.legend === 'dungeon' || z.legend === 'interior') {
+            buckets.wall.push([cx, 0.85, cz]);
+          } else {
+            const rk = this.assets.cloneModel('rock');
+            rk.position.set(cx, 0, cz);
+            rk.rotation.y = (v % 9) * 0.7;
+            rk.scale.setScalar(0.85 + (v % 4) * 0.14);
+            this.zoneGroup.add(rk);
+          }
+        } else if (c.glow) {
+          const lamp = this.assets.cloneModel(z.legend === 'cave' || z.legend === 'dungeon' ? 'crystal' : 'lantern');
+          lamp.position.set(cx, 0, cz);
+          lamp.scale.setScalar(0.85);
+          this.zoneGroup.add(lamp);
+          if (this.zoneLights.length < 10) {
+            const pl = new THREE.PointLight(c.light ? new THREE.Color(c.light) : 0xffd166, 2.2, 8.5, 1.8);
+            pl.position.set(cx, 1.6, cz);
+            this.zoneGroup.add(pl);
+            this.zoneLights.push(pl);
+          }
+        } else if (c.s && !c.water && !c.lava) {
+          // Autre obstacle solide (clôture, mur, haie)
+          buckets.wall.push([cx, 0.55, cz]);
         }
       }
     }
-  }
 
-  // brouillard de vision autour des héros, dans toutes les zones (directive #13)
-  makeFog() {
-    this.fog?.destroy();
-    const cam = this.cameras.main;
-    const w = Math.ceil(this.scale.width / cam.zoom) + 64, h = Math.ceil(this.scale.height / cam.zoom) + 64;
-    this.fog = this.add.renderTexture(0, 0, w, h).setOrigin(0, 0).setDepth(8.2e6);
-    this.fogStamp = this.make.image({ key: 'light', add: false });
-  }
-
-  drawFog() {
-    if (!this.fog || !this.zone) return;
-    const view = this.cameras.main.worldView;
-    const ox = Math.floor(view.x) - 32, oy = Math.floor(view.y) - 32;
-    const isNight = this.dayInfo?.isNight && !this.zone.indoor;
-    const alpha = this.zone.indoor ? 0.3 : this.zone.dark ? 0.92 : isNight ? 0.88 : 0.78;
-    this.fog.setPosition(ox, oy).clear().fill(0x0d0918, alpha);
-    const stamp = (wx, wy, s, a = 1) => {
-      const p = iso(wx, wy);
-      if (p.x < view.x - 260 || p.x > view.right + 260 || p.y < view.y - 260 || p.y > view.bottom + 260) return;
-      this.fogStamp.setScale(s, s * 0.62).setAlpha(a);
-      this.fog.erase(this.fogStamp, p.x - ox, p.y - oy - 8);
+    // Créer les InstancedMesh du terrain
+    const tileGeo = new THREE.BoxGeometry(1, 0.24, 1);
+    const wallGeo = new THREE.BoxGeometry(0.98, 1.7, 0.98);
+    const dummy = new THREE.Object3D();
+    const spawnInst = (list, geo, mat, cast = false) => {
+      if (!list.length) return;
+      const im = new THREE.InstancedMesh(geo, mat, list.length);
+      im.receiveShadow = true;
+      im.castShadow = cast;
+      list.forEach(([x, y, z0], i) => {
+        dummy.position.set(x, y - (geo === tileGeo ? 0.12 : 0), z0);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        im.setMatrixAt(i, dummy.matrix);
+      });
+      im.instanceMatrix.needsUpdate = true;
+      this.zoneGroup.add(im);
     };
-    const vision = this.zone.dark ? 3.8 : isNight ? 5.2 : 6.0;
-    for (const e of this.ents.players.values()) {
-      stamp(e.x, e.y, vision);
-      stamp(e.x, e.y, vision * 0.6);
-      if (isNight) stamp(e.x, e.y, 2.6, 0.4); // petite lueur de lanterne du voyageur
+
+    const gMat = this.assets.groundMats[z.legend] || this.assets.groundMats.town;
+    spawnInst(buckets.ground, tileGeo, gMat, false);
+    spawnInst(buckets.path, tileGeo, this.assets.groundMats.path, false);
+    spawnInst(buckets.bridge, tileGeo, this.assets.groundMats.bridge, true);
+    spawnInst(buckets.water, tileGeo, z.legend === 'swamp' ? this.assets.groundMats.swampWater : this.assets.groundMats.water, false);
+    spawnInst(buckets.lava, tileGeo, this.assets.groundMats.lava, false);
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: z.legend === 'interior' ? 0x6b4c32 : z.legend === 'dungeon' ? 0x3b3355 : 0x5c4a38,
+      roughness: 0.9,
+    });
+    spawnInst(buckets.wall, wallGeo, wallMat, true);
+
+    // Nénuphars (boss Koning Pad)
+    for (const [lx, ly] of z.lilypads || []) {
+      const pad = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.4, 1.4, 0.08, 14),
+        new THREE.MeshStandardMaterial({ color: 0x3fa34d, roughness: 0.65 }),
+      );
+      pad.position.set(lx, 0.02, ly);
+      pad.receiveShadow = true;
+      this.zoneGroup.add(pad);
     }
-    for (const e of this.ents.pets.values()) stamp(e.x, e.y, 1.0, 0.6);
-    for (const l of this.lights) {
-      const flicker = Math.sin(this.t * 6 + l.x) * 0.12;
-      stamp(l.x, l.y, (l.r + (isNight ? 1.0 : 0)) * (2.2 + flicker), isNight ? 1.0 : 0.8);
+
+    // Marqueurs de sortie lumineux
+    for (const ex of z.exits || []) {
+      const cx = ex.x + ex.w / 2, cz = ex.y + ex.h / 2;
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.45, 0.62, 18).rotateX(-Math.PI / 2),
+        new THREE.MeshBasicMaterial({ color: 0xffe9b0, side: THREE.DoubleSide, transparent: true, opacity: 0.7 }),
+      );
+      ring.position.set(cx, 0.05, cz);
+      this.zoneGroup.add(ring);
     }
-    for (const e of this.ents.projs.values()) stamp(e.x, e.y, 0.8, 0.8);
-    for (const e of this.ents.items.values()) stamp(e.x, e.y, 1.0, 0.7);
+
+    // Météo 3D
+    this.currentWeather = z.weather || 'clear';
+    this.buildWeather3D(this.currentWeather);
+
+    // Brouillard & ambiance du biome
+    const fogCol = BIOME_FOG[z.legend] ?? 0x87b8d8;
+    this.baseFogColor = new THREE.Color(fogCol);
+    this.scene.background.setHex(fogCol);
+    this.scene.fog.color.setHex(fogCol);
+    this.scene.fog.density = z.indoor || z.legend === 'dungeon' ? 0.024 : 0.013;
+
+    this.refreshNpcs(true);
+    if (changed) {
+      music.setZone(z.music || z.id);
+      this.hud.enterZone(z);
+    }
   }
 
-  cull() {
-    const v = this.cameras.main.worldView;
-    for (const c of this.chunks) {
-      const vis = c.x1 > v.x && c.x0 < v.right && c.y1 > v.y && c.y0 < v.bottom;
-      if (vis !== c.vis) { c.vis = vis; for (const o of c.objs) o.setVisible(vis); }
+  buildWeather3D(kind) {
+    this.clearGroup(this.weatherGroup);
+    this.weatherPts = null;
+    if (!kind || kind === 'clear' || kind === 'fog' || kind === 'mist') return;
+    const count = kind === 'fireflies' || kind === 'embers' ? 80 : 220;
+    const pos = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      pos[i * 3] = (Math.random() - 0.5) * 28;
+      pos[i * 3 + 1] = Math.random() * 11 + 0.3;
+      pos[i * 3 + 2] = (Math.random() - 0.5) * 28;
     }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const col = kind === 'snow' || kind === 'blizzard' ? 0xffffff
+      : kind === 'fireflies' ? 0xffe97d
+      : kind === 'embers' ? 0xff7a2a : 0x93c5fd;
+    const mat = new THREE.PointsMaterial({ color: col, size: kind === 'rain' || kind === 'storm' ? 0.16 : 0.24, transparent: true, opacity: 0.82 });
+    this.weatherPts = new THREE.Points(geo, mat);
+    this.weatherGroup.add(this.weatherPts);
+  }
+
+  // ------------------------------------------------------------ entités 3D
+  makeLabel(text, color = '#ffffff') {
+    const d = document.createElement('div');
+    d.className = 'lbl3d';
+    d.style.color = color;
+    d.innerHTML = `<span class="mark"></span><span class="nm"></span><div class="hpwrap" hidden><div class="hpfill"></div></div>`;
+    d.querySelector('.nm').textContent = text || '';
+    this.labelsRoot.appendChild(d);
+    return d;
+  }
+
+  destroyEnt(e) {
+    if (!e) return;
+    if (e.mesh) this.entGroup.remove(e.mesh);
+    if (e.labelEl) e.labelEl.remove();
+    if (e === this.meEnt) this.meEnt = null;
+  }
+
+  placeMe(x, y) {
+    this.me.x = x; this.me.y = y; this.me.kx = 0; this.me.ky = 0;
+    if (!this.meEnt) {
+      const h = this.getHero();
+      const armor = this.world.shop.armors.find((a) => a.id === h.armor)?.tint || null;
+      const mesh = this.assets.buildHumanoid({ ...(h.custom || {}), cls: h.cls, armorTint: armor });
+      this.entGroup.add(mesh);
+      this.meEnt = { mesh, x, y, tx: x, ty: y, labelEl: this.makeLabel(h.name, '#ffffff') };
+    }
+    this.ents.players.set(this.myPid, this.meEnt);
+    const px = x / TILE, pz = y / TILE;
+    this.camera.position.set(px + this.camDist, this.camDist * 1.08, pz + this.camDist);
+    this.camera.lookAt(px, 0.5, pz);
   }
 
   refreshNpcs(force = false) {
@@ -674,10 +591,17 @@ class WorldScene extends Phaser.Scene {
       if (!vis) { if (ent) { this.destroyEnt(ent); this.ents.npcs.delete(n.id); } continue; }
       if (!ent || force) {
         if (ent) this.destroyEnt(ent);
-        ent = this.makeEnt(n.anim ? n.anim[0] : n.sprite, n.x * TILE, n.y * TILE, { scale: n.scale || 1, tint: n.tint, name: n.name, color: PLAYER_NAME });
-        ent.spr.setInteractive().setData('npc', n.id);
-        ent.anim = n.anim;
-        ent.mark = this.label(0, 0, '', '#ffd166', 9e6, 34);
+        const cloth = n.shop ? '#d97706' : n.puzzle ? '#7c3aed' : '#16a34a';
+        const mesh = this.assets.buildHumanoid({
+          clothColor: cloth,
+          hat: n.shop ? 'crown' : n.puzzle ? 'wizard' : 'none',
+          cls: n.puzzle ? 'mage' : 'warrior',
+        });
+        mesh.userData.pickKind = 'npc';
+        mesh.userData.pickId = n.id;
+        mesh.position.set(n.x, 0, n.y);
+        this.entGroup.add(mesh);
+        ent = { mesh, x: n.x * TILE, y: n.y * TILE, tx: n.x * TILE, ty: n.y * TILE, mark: { text: '' }, labelEl: this.makeLabel(n.name, PLAYER_NAME) };
         this.ents.npcs.set(n.id, ent);
       }
       let mark = '';
@@ -687,56 +611,32 @@ class WorldScene extends Phaser.Scene {
       else if (qs.includes('available')) mark = '!';
       else if (n.puzzle && !this.party.flags[n.puzzle.flag]) mark = '…';
       else if (n.shop) mark = '$';
-      ent.mark.setText(mark).setColor(mark === '?' || mark === '!' ? '#ffd166' : '#d8d0ff');
+      ent.mark.text = mark;
+      const mk = ent.labelEl.querySelector('.mark');
+      mk.textContent = mark;
+      mk.style.color = mark === '?' || mark === '!' ? '#ffd166' : '#d8d0ff';
     }
   }
 
-  placeMe(x, y) {
-    this.me.x = x; this.me.y = y; this.me.kx = 0; this.me.ky = 0;
-    if (!this.meEnt) {
-      const h = this.getHero();
-      this.meEnt = this.makeEnt(h.sprite, x, y, { name: h.name, color: '#ffffff', custom: h.custom });
+  buildEnemyMesh(type, def) {
+    const st = ENEMY_STYLE[type] || { model: 'quadruped', tint: def.tint || '#dc2626', scale: 1 };
+    let mesh;
+    if (st.model === 'humanoid') {
+      mesh = this.assets.buildHumanoid({ clothColor: st.cloth, hat: st.hat, cls: st.cls });
+    } else if (st.model === 'dummy') {
+      mesh = new THREE.Group();
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 1.3, 6), new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.9 }));
+      post.position.y = 0.65; post.castShadow = true;
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.30, 0.26, 0.72, 8), new THREE.MeshStandardMaterial({ color: 0xd9b382, roughness: 0.9 }));
+      body.position.y = 0.9; body.castShadow = true;
+      const arms = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.14, 0.14), new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.9 }));
+      arms.position.y = 1.05; arms.castShadow = true;
+      mesh.add(post, body, arms);
+    } else {
+      mesh = this.assets.cloneModel(st.model, st.tint || def.tint || null);
+      mesh.scale.setScalar((st.scale || 1) * (def.scale ? Math.min(1.5, Math.max(0.8, def.scale * 0.75)) : 1));
     }
-    this.ents.players.set(this.myPid, this.meEnt);
-    this.cameras.main.startFollow(this.meEnt.spr, true, 0.15, 0.15, 0, 20);
-  }
-
-  // ------------------------------------------------------------ entités
-  label(x, y, text, color, depth = 9e6, size = 22) {
-    return this.add.text(x, y, text, { fontFamily: FONT, fontSize: `${size}px`, fontStyle: '600', color, stroke: '#0d0918', strokeThickness: 6 })
-      .setOrigin(0.5, 1).setScale(0.5).setResolution(2).setDepth(depth);
-  }
-
-  makeEnt(code, x, y, o = {}) {
-    const scale = (o.scale || 1) * SC;
-    const p = iso(x, y);
-    const shadow = this.add.ellipse(p.x, p.y, 20 * (o.scale || 1), 8 * (o.scale || 1), 0x0b0716, 0.45).setDepth(-5e5 + 2);
-    const ak = this.animKey(code, o.custom);
-    const { key, frame, sheet } = decode(code);
-    const spr = ak ? this.add.image(p.x, p.y, ak, 0) : this.add.image(p.x, p.y, key, frame);
-    spr.setOrigin(0.5, sheet.size === 32 ? 0.95 : 0.92).setScale(sheet.size === 32 ? (o.scale || 1) : scale);
-    if (o.tint) spr.setTint(hexToInt(o.tint));
-    const ent = { spr, shadow, x, y, tx: x, ty: y, scale: o.scale || 1, code, ak, tintHex: o.tint || null, custom: o.custom || null, extra: [], big: sheet.size === 32 };
-    if (o.name) ent.name = this.label(p.x, p.y - 34, o.name, o.color || '#fff');
-    ent.bar = this.add.graphics().setDepth(9e6 - 2);
-    return ent;
-  }
-
-  destroyEnt(e) {
-    if (!e) return;
-    e.spr?.destroy(); e.shadow?.destroy(); e.name?.destroy(); e.bar?.destroy(); e.mark?.destroy(); e.lvlText?.destroy();
-    e.extra?.forEach((x) => x.destroy());
-    if (e === this.meEnt) this.meEnt = null;
-  }
-
-  setCode(ent, code, tint, custom = null) {
-    if (ent.code === code && ent.tintHex === tint && ent.custom === custom) return;
-    const ak = this.animKey(code, custom);
-    const { key, frame, sheet } = decode(code);
-    if (ak) ent.spr.setTexture(ak, 0); else ent.spr.setTexture(key, frame);
-    ent.big = sheet.size === 32;
-    ent.ak = ak; ent.code = code; ent.tintHex = tint; ent.custom = custom;
-    if (tint) ent.spr.setTint(hexToInt(tint)); else ent.spr.clearTint();
+    return { mesh, fly: st.fly || (def.fly ? 1.2 : 0) };
   }
 
   syncMap(map, list, keyFn, create, update) {
@@ -755,94 +655,136 @@ class WorldScene extends Phaser.Scene {
     const W = this.world;
     this.syncMap(this.ents.players, s.p, (p) => p[0], (p) => {
       if (p[0] === this.myPid && this.meEnt) return this.meEnt;
-      const e = this.makeEnt(p[12], p[1], p[2], { name: p[10], color: PLAYER_NAME });
-      e.spr.setInteractive().setData('ally', p[0]);
-      return e;
+      const armor = W.shop.armors.find((a) => a.id === p[13])?.tint || null;
+      const mesh = this.assets.buildHumanoid({ cls: p[11], clothColor: W.classes[p[11]]?.color || '#2563eb', armorTint: armor });
+      mesh.userData.pickKind = 'ally';
+      mesh.userData.pickId = p[0];
+      this.entGroup.add(mesh);
+      return { mesh, x: p[1], y: p[2], tx: p[1], ty: p[2], fx: p[3], labelEl: this.makeLabel(p[10], PLAYER_NAME) };
     }, (e, p) => {
       e.data = p;
       if (p[0] !== this.myPid) { e.tx = p[1]; e.ty = p[2]; e.fx = p[3]; }
-      const armor = W.shop.armors.find((a) => a.id === p[13])?.tint;
-      const form = p[14] ? W.forms[p[14]] : null;
-      if (form) { this.setCode(e, form.sprite, form.tint || null); e.scale = form.scale; } else { this.setCode(e, p[12], armor || null); e.scale = 1; }
-      e.name?.setText(`${p[10]} · ${p[17]}`);
+      e.labelEl.querySelector('.nm').textContent = `${p[10]} · ${p[17]}`;
     });
     if (this.meEnt) this.ents.players.set(this.myPid, this.meEnt);
-    this.syncMap(this.ents.pets, s.pt, (p) => p[0], (p) => this.makeEnt(p[1], p[2], p[3], { scale: p[4], tint: p[7] || null }), (e, p) => {
-      e.tx = p[2]; e.ty = p[3]; e.fx = p[5]; e.scale = p[4]; e.buffed = p[6];
-    });
+
+    this.syncMap(this.ents.pets, s.pt, (p) => p[0], (p) => {
+      const mesh = this.assets.cloneModel('quadruped', p[7] || '#f59e0b');
+      mesh.scale.setScalar(0.55);
+      this.entGroup.add(mesh);
+      return { mesh, x: p[2], y: p[3], tx: p[2], ty: p[3], fx: p[5] };
+    }, (e, p) => { e.tx = p[2]; e.ty = p[3]; e.fx = p[5]; e.buffed = p[6]; });
+
     this.syncMap(this.ents.enemies, s.e, (x) => x[0], (x) => {
       const def = W.enemies[x[1]];
-      const e = this.makeEnt(def.anim ? def.anim[0] : def.sprite, x[2], x[3], { scale: def.scale || 1, tint: def.tint });
-      e.def = def; e.type = x[1]; e.id = x[0];
-      e.spr.setInteractive().setData('enemy', x[0]);
-      e.name = this.label(0, 0, def.name, def.disp === 'neutral' ? NEUTRAL : HOSTILE);
-      e.lvlText = this.label(0, 0, '', '#fff', 9e6, 20);
-      return e;
+      const { mesh, fly } = this.buildEnemyMesh(x[1], def);
+      mesh.userData.pickKind = 'enemy';
+      mesh.userData.pickId = x[0];
+      mesh.position.set(x[2] / TILE, fly, x[3] / TILE);
+      this.entGroup.add(mesh);
+      const labelEl = this.makeLabel(def.name, def.disp === 'neutral' ? NEUTRAL : HOSTILE);
+      return { mesh, fly, def, type: x[1], id: x[0], x: x[2], y: x[3], tx: x[2], ty: x[3], hp: x[4], flags: x[5], lvl: x[6], st: x[7], labelEl };
     }, (e, x) => {
       e.tx = x[2]; e.ty = x[3]; e.hp = x[4]; e.flags = x[5]; e.lvl = x[6];
       if (e.st !== x[7]) { e.st = x[7]; e.stT = now() - x[8]; }
       e.air = x[9]; e.ax = x[10]; e.ay = x[11]; e.provoked = x[12];
     });
-    const pk = W.pickups;
-    const simple = (code, x, y, scale = SC * 0.8, tint = null) => {
-      const e = this.makeEnt(code, x, y, { scale: scale / SC, tint });
-      e.spr.setInteractive().setData('loot', true);
-      return e;
+
+    const makePickup = (model, x, y, col = 0xffd166, sc = 0.55) => {
+      const mesh = model ? this.assets.cloneModel(model) : new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.28, 0),
+        new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.65, roughness: 0.2, metalness: 0.6 }),
+      );
+      if (model) mesh.scale.setScalar(sc);
+      mesh.userData.pickKind = 'loot';
+      mesh.position.set(x / TILE, 0.25, y / TILE);
+      this.entGroup.add(mesh);
+      return { mesh, x, y, tx: x, ty: y, bob: true };
     };
-    this.syncMap(this.ents.drops, s.d, (d) => d[0], (d) => simple(d[1] === 'coin' ? pk.coin : pk.heart, d[2], d[3], 1.4), (e, d) => { e.tx = d[2]; e.ty = d[3]; e.bob = true; });
-    this.syncMap(this.ents.items, s.i, (i) => `${i[0]}`, (i) => {
-      const e = simple(i[1] === 'shard' ? pk.shard : (W.items[i[1]]?.sprite ?? pk.chest), i[2], i[3], 2);
-      const p = iso(i[2], i[3]);
-      const g = this.add.image(p.x, p.y - 10, 'light').setScale(0.8).setTint(0x8fe8ff).setBlendMode('ADD').setDepth(depthOf(i[2], i[3]) + 1);
-      this.tweens.add({ targets: g, alpha: 0.3, duration: 700, yoyo: true, repeat: -1 });
-      e.extra.push(g);
-      return e;
-    }, (e, i) => { e.tx = i[2]; e.ty = i[3]; e.bob = true; });
-    this.syncMap(this.ents.nodes, s.n, (n) => `${n[2]},${n[3]}`, (n) => { const it = W.items[n[1]]; return simple(it.sprite, n[2], n[3], 1.5, it.tint); }, (e, n) => { e.tx = n[2]; e.ty = n[3]; });
-    this.syncMap(this.ents.secrets, s.s, (c) => `${c[0]},${c[1]}`, (c) => {
-      const e = simple(pk.chest, c[0], c[1], 2);
-      const p = iso(c[0], c[1]);
-      const g = this.add.image(p.x, p.y - 8, 'light').setScale(0.7).setTint(0xffd166).setBlendMode('ADD').setDepth(depthOf(c[0], c[1]) + 1);
-      this.tweens.add({ targets: g, alpha: 0.2, duration: 500, yoyo: true, repeat: -1 });
-      e.extra.push(g);
-      return e;
-    }, (e, c) => { e.tx = c[0]; e.ty = c[1]; });
+
+    this.syncMap(this.ents.drops, s.d, (d) => d[0], (d) => makePickup(null, d[2], d[3], d[1] === 'coin' ? 0xfacc15 : 0xf43f5e), (e, d) => { e.tx = d[2]; e.ty = d[3]; });
+    this.syncMap(this.ents.items, s.i, (i) => `${i[0]}`, (i) => makePickup(i[1] === 'shard' ? 'crystal' : 'chest', i[2], i[3], 0x38bdf8, 0.85), (e, i) => { e.tx = i[2]; e.ty = i[3]; });
+    this.syncMap(this.ents.nodes, s.n, (n) => `${n[2]},${n[3]}`, (n) => makePickup(null, n[2], n[3], 0x4ade80, 0.5), (e, n) => { e.tx = n[2]; e.ty = n[3]; });
+    this.syncMap(this.ents.secrets, s.s, (c) => `${c[0]},${c[1]}`, (c) => makePickup('chest', c[0], c[1], 0xffd166, 0.8), (e, c) => { e.tx = c[0]; e.ty = c[1]; });
+
     const projCreate = (p) => {
-      const look = PROJ[p[1]] || PROJ.bolt;
-      const e = { x: p[2], y: p[3], vx: p[4], vy: p[5], kind: p[1], look, extra: [] };
-      if (look.code != null) {
-        const { key, frame } = decode(look.code);
-        e.spr = this.add.image(0, 0, key, frame).setScale((look.scale || 0.8) * SC).setDepth(depthOf(p[2], p[3]) + 8);
-        if (look.tint) e.spr.setTint(look.tint);
-      } else {
-        e.spr = this.add.image(0, 0, 'dot').setScale((look.scale || 0.6) * SC).setTint(look.tint).setDepth(depthOf(p[2], p[3]) + 8);
-      }
-      e.glow = this.add.image(0, 0, 'light').setScale((look.glow || 0.18) * SC).setTint(look.tint || 0xffffff).setBlendMode('ADD');
-      e.extra.push(e.glow);
-      return e;
+      const col = PROJ_COLOR[p[1]] || 0xffffff;
+      const mesh = new THREE.Mesh(
+        new THREE.SphereGeometry(0.22, 8, 8),
+        new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 1.2, roughness: 0.15 }),
+      );
+      mesh.position.set(p[2] / TILE, 0.8, p[3] / TILE);
+      this.entGroup.add(mesh);
+      return { mesh, x: p[2], y: p[3], vx: p[4], vy: p[5] };
     };
     const projUpdate = (e, p) => { e.x = p[2]; e.y = p[3]; e.vx = p[4]; e.vy = p[5]; };
     this.syncMap(this.ents.projs, s.pr, (p) => p[0], projCreate, projUpdate);
     this.syncMap(this.ents.eprojs, s.ep, (p) => p[0], projCreate, projUpdate);
-    this.syncMap(this.ents.areas, s.a, (a) => a[0], (a) => ({ g: this.add.graphics().setDepth(-5e5 + (a[1] === 'spores' ? 3 : 4)), kind: a[1], extra: [] }),
-      (e, a) => { e.x = a[2]; e.y = a[3]; e.r = a[4]; e.left = a[5]; e.c = a[6]; e.warn = a[8]; e.since = a[7]; e.recv = now(); });
-    for (const [id, x, y] of s.w) { const n = this.ents.npcs.get(id); if (n) { n.tx = x; n.ty = y; } }
+
+    this.syncMap(this.ents.areas, s.a, (a) => a[0], (a) => {
+      const col = a[6] ? new THREE.Color(a[6]) : new THREE.Color(0x9cff8a);
+      const r = Math.max(0.5, a[4] / TILE);
+      const mesh = new THREE.Mesh(
+        new THREE.RingGeometry(r * 0.72, r, 28).rotateX(-Math.PI / 2),
+        new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide, transparent: true, opacity: 0.55 }),
+      );
+      mesh.position.set(a[2] / TILE, 0.06, a[3] / TILE);
+      this.entGroup.add(mesh);
+      return { mesh, kind: a[1], x: a[2], y: a[3], r: a[4], since: a[7], warn: a[8], recv: now() };
+    }, (e, a) => {
+      e.x = a[2]; e.y = a[3]; e.r = a[4]; e.since = a[7]; e.warn = a[8]; e.recv = now();
+      e.mesh.position.set(a[2] / TILE, 0.06, a[3] / TILE);
+    });
+
+    for (const [id, x, y] of s.w || []) { const n = this.ents.npcs.get(id); if (n) { n.tx = x; n.ty = y; } }
     for (const e of this.ents.enemies.values()) {
       if ((e.flags & 64) && Math.hypot(e.x - this.me.x, e.y - this.me.y) < 160) this.combatT = now();
       if (e.def.boss && (e.flags & 64) && !(e.flags & 256)) this.bossT = now();
     }
   }
 
-  // ------------------------------------------------------------ boucle
-  update(time, delta) {
-    const dt = Math.min(0.05, delta / 1000);
-    this.t = time / 1000;
+  // ------------------------------------------------------------ boucle principale 60 FPS
+  loop(ts) {
+    if (this.destroyed) return;
+    this._raf = requestAnimationFrame((t2) => this.loop(t2));
+    const dt = Math.min(0.05, (ts - this._lastT) / 1000);
+    this._lastT = ts;
+    this.t += dt;
+    this.update(dt);
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  animateHumanoid(mesh, moving, attacking, ko) {
+    const rig = mesh.userData.rig;
+    if (!rig) return;
+    mesh.rotation.z = ko ? Math.PI / 2 : 0;
+    const w = moving ? Math.sin(this.t * 11) * 0.65 : 0;
+    rig.legL.rotation.x = w;
+    rig.legR.rotation.x = -w;
+    rig.armL.rotation.x = -w * 0.7;
+    rig.armR.rotation.x = attacking ? -1.4 + Math.sin(this.t * 32) * 0.4 : w * 0.7;
+    rig.body.position.y = 0.42 + (moving ? Math.abs(Math.sin(this.t * 11)) * 0.06 : Math.sin(this.t * 2.5) * 0.02);
+  }
+
+  projectLabel(el, wx, wy, h) {
+    if (!el) return;
+    this._v3.set(wx / TILE, h, wy / TILE);
+    this._v3.project(this.camera);
+    if (this._v3.z > 1) { el.style.display = 'none'; return; }
+    const x = (this._v3.x * 0.5 + 0.5) * window.innerWidth;
+    const y = (-this._v3.y * 0.5 + 0.5) * window.innerHeight;
+    el.style.display = '';
+    el.style.transform = `translate(-50%, -100%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+  }
+
+  update(dt) {
     if (!this.zone || !this.meEnt) { this.pressed.clear(); return; }
     const mine = this.myState();
     const ko = mine?.[8] === 1;
     const blocking = this.hud.blocking();
     const st = this.stats();
-    // clavier (axes de l'écran) -> déplacement dans le monde : HAUT = vers le haut de l'écran
+
+    // Déplacement aligné sur l'axe de la caméra isométrique 3D
     let ix = 0, iy = 0;
     if (!blocking && !ko) {
       if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) ix -= 1;
@@ -855,13 +797,20 @@ class WorldScene extends Phaser.Scene {
     let speed = st.speed * (1 + (mine?.[18] || 0));
     if (mine && (mine[9] & 64)) speed *= 0.5;
     const moving = l > 0;
-    if (moving) { dx /= l; dy /= l; this.me.fx = ix !== 0 ? ix : this.me.fx; this.me.fy = dy; this.lastDir = { x: dx, y: dy }; }
-    const mx = dx * speed * dt + this.me.kx * dt, my = dy * speed * dt + this.me.ky * dt;
+    if (moving) {
+      dx /= l; dy /= l;
+      this.me.fx = ix !== 0 ? ix : this.me.fx;
+      this.me.fy = dy;
+      this.lastDir = { x: dx, y: dy };
+    }
+    const mx = dx * speed * dt + this.me.kx * dt;
+    const my = dy * speed * dt + this.me.ky * dt;
     this.me.kx *= 0.8; this.me.ky *= 0.8;
     if (!ko) {
       if (boxFree(this.zone, this.grid, this.me.x + mx, this.me.y, 5)) this.me.x += mx;
       if (boxFree(this.zone, this.grid, this.me.x, this.me.y + my, 5)) this.me.y += my;
     }
+
     const n = now();
     if (moving && n - (this.stepT || 0) > 0.34) { this.stepT = n; play(Math.random() < 0.5 ? 'footstep00' : 'footstep01', 0.08); }
     if (!blocking && !ko) {
@@ -876,6 +825,7 @@ class WorldScene extends Phaser.Scene {
     }
     if (this.pressed.size) music.unlock();
     this.pressed.clear();
+
     if (n - this.me.lastSend > 0.066) {
       const s = `${Math.round(this.me.x * 2)},${Math.round(this.me.y * 2)},${this.me.fx}`;
       if (s !== this.me.sent || n - this.me.lastSend > 0.5) {
@@ -884,253 +834,183 @@ class WorldScene extends Phaser.Scene {
       }
     }
     this.checkExits();
-    const air = n < this.me.airUntil ? Math.sin(((this.me.airUntil - n) / 0.55) * Math.PI) * 14 : 0;
-    this.drawEnt(this.meEnt, this.me.x, this.me.y, this.me.fx, moving, air, mine, n - this.me.attackT < 0.18);
+
+    // Mon héros 3D
+    const air = n < this.me.airUntil ? Math.sin(((this.me.airUntil - n) / 0.55) * Math.PI) * 1.1 : 0;
+    this.meEnt.x = this.me.x; this.meEnt.y = this.me.y;
+    this.meEnt.mesh.position.set(this.me.x / TILE, air, this.me.y / TILE);
+    if (moving) this.meEnt.mesh.rotation.y = Math.atan2(dx, dy);
+    this.animateHumanoid(this.meEnt.mesh, moving, n - this.me.attackT < 0.22, ko);
+    this.projectLabel(this.meEnt.labelEl, this.me.x, this.me.y, 1.85 + air);
+
+    // Autres joueurs
     for (const [pid, e] of this.ents.players) {
       if (pid === this.myPid) continue;
-      e.x += (e.tx - e.x) * Math.min(1, dt * 14); e.y += (e.ty - e.y) * Math.min(1, dt * 14);
-      this.drawEnt(e, e.x, e.y, e.fx, Math.hypot(e.tx - e.x, e.ty - e.y) > 0.6, e.data && (e.data[9] & 8) ? 12 : 0, e.data, now() - (e.attackT || 0) < 0.18);
+      const ox = e.x, oy = e.y;
+      e.x += (e.tx - e.x) * Math.min(1, dt * 14);
+      e.y += (e.ty - e.y) * Math.min(1, dt * 14);
+      const mv = Math.hypot(e.tx - ox, e.ty - oy) > 0.6;
+      const airP = e.data && (e.data[9] & 8) ? 0.9 : 0;
+      e.mesh.position.set(e.x / TILE, airP, e.y / TILE);
+      if (mv) e.mesh.rotation.y = Math.atan2(e.tx - ox, e.ty - oy);
+      this.animateHumanoid(e.mesh, mv, n - (e.attackT || 0) < 0.22, e.data?.[8] === 1);
+      this.projectLabel(e.labelEl, e.x, e.y, 1.85 + airP);
     }
+
+    // Familiers
     for (const e of this.ents.pets.values()) {
-      e.x += (e.tx - e.x) * Math.min(1, dt * 12); e.y += (e.ty - e.y) * Math.min(1, dt * 12);
-      this.drawEnt(e, e.x, e.y, e.fx, Math.hypot(e.tx - e.x, e.ty - e.y) > 0.5, 0, null, false);
-      if (e.buffed) e.spr.setTint(0xffd27a); else if (!e.tintHex) e.spr.clearTint();
+      const ox = e.x, oy = e.y;
+      e.x += (e.tx - e.x) * Math.min(1, dt * 12);
+      e.y += (e.ty - e.y) * Math.min(1, dt * 12);
+      e.mesh.position.set(e.x / TILE, Math.abs(Math.sin(this.t * 9)) * 0.12, e.y / TILE);
+      if (Math.hypot(e.tx - ox, e.ty - oy) > 0.4) e.mesh.rotation.y = Math.atan2(e.tx - ox, e.ty - oy);
     }
+
+    // PNJ
     for (const e of this.ents.npcs.values()) {
-      e.x += (e.tx - e.x) * Math.min(1, dt * 6); e.y += (e.ty - e.y) * Math.min(1, dt * 6);
-      this.drawEnt(e, e.x, e.y, e.tx < e.x - 0.3 ? -1 : 1, Math.hypot(e.tx - e.x, e.ty - e.y) > 0.4, 0, null, false);
-      if (e.anim) e.spr.setFrame(decode(e.anim[Math.floor(this.t * 2) % e.anim.length]).frame);
-      e.mark.setPosition(e.spr.x, e.spr.y - (e.big ? 64 : 16 * SC) * e.scale - 10 + Math.sin(this.t * 4) * 2);
+      const ox = e.x, oy = e.y;
+      e.x += (e.tx - e.x) * Math.min(1, dt * 6);
+      e.y += (e.ty - e.y) * Math.min(1, dt * 6);
+      const mv = Math.hypot(e.tx - ox, e.ty - oy) > 0.3;
+      e.mesh.position.set(e.x / TILE, 0, e.y / TILE);
+      e.mesh.rotation.y = mv ? Math.atan2(e.tx - ox, e.ty - oy) : Math.atan2(this.me.x - e.x, this.me.y - e.y);
+      this.animateHumanoid(e.mesh, mv, false, false);
+      this.projectLabel(e.labelEl, e.x, e.y, 2.0 + Math.sin(this.t * 3.5) * 0.05);
     }
-    for (const e of this.ents.enemies.values()) this.drawEnemy(e, dt);
-    for (const e of [...this.ents.drops.values(), ...this.ents.items.values(), ...this.ents.nodes.values(), ...this.ents.secrets.values()]) {
-      const bob = e.bob ? Math.sin(this.t * 4 + e.tx) * 2 : 0;
-      e.x = e.tx; e.y = e.ty;
-      const p = iso(e.x, e.y);
-      e.spr.setPosition(p.x, p.y - bob).setDepth(depthOf(e.x, e.y) + 2);
-      e.shadow.setPosition(p.x, p.y);
-      e.extra.forEach((x) => x.setPosition(p.x, p.y - 10));
-    }
-    for (const group of [this.ents.projs, this.ents.eprojs]) {
-      for (const e of group.values()) {
-        e.x += e.vx * dt; e.y += e.vy * dt;
-        const p = iso(e.x, e.y);
-        e.spr.setPosition(p.x, p.y - 12).setDepth(depthOf(e.x, e.y) + 8);
-        if (e.look.rot) { const q = iso(e.x + e.vx, e.y + e.vy); e.spr.setRotation(Math.atan2(q.y - p.y, q.x - p.x) + e.look.rot); }
-        if (e.look.spin) e.spr.rotation += dt * 10;
-        e.glow.setPosition(p.x, p.y - 12).setDepth(depthOf(e.x, e.y) + 7);
+
+    // Ennemis & anneau de sélection
+    this.selRing.visible = false;
+    const hero = this.getHero();
+    for (const e of this.ents.enemies.values()) {
+      e.x += (e.tx - e.x) * Math.min(1, dt * 12);
+      e.y += (e.ty - e.y) * Math.min(1, dt * 12);
+      const bob = e.fly ? e.fly + Math.sin(this.t * 4.5 + e.id) * 0.2 : Math.abs(Math.sin(this.t * 6 + e.id)) * 0.06;
+      e.mesh.position.set(e.x / TILE, bob + (e.air || 0) * 0.08, e.y / TILE);
+      e.mesh.rotation.y = Math.atan2(this.me.x - e.x, this.me.y - e.y);
+      const near = Math.hypot(e.x - this.me.x, e.y - this.me.y) < 110;
+      const sel = this.target?.type === 'enemy' && this.target.id === e.id;
+      if (sel) {
+        this.selRing.visible = true;
+        this.selRing.position.set(e.x / TILE, 0.05, e.y / TILE);
+      }
+      const showLbl = (near || sel) && !e.def.boss;
+      if (showLbl) {
+        const hpWrap = e.labelEl.querySelector('.hpwrap');
+        hpWrap.hidden = !(e.hp < 100 || sel) || !!e.def.dummy;
+        hpWrap.querySelector('.hpfill').style.width = `${e.hp}%`;
+        e.labelEl.querySelector('.nm').innerHTML = `<span class="lvl" style="color:${levelColor(hero.level, e.lvl)}">${e.lvl}</span>${e.def.name}`;
+        this.projectLabel(e.labelEl, e.x, e.y, (e.def.boss ? 2.8 : 1.55) + bob);
+      } else {
+        e.labelEl.style.display = 'none';
       }
     }
-    this.drawTelegraphs();
-    this.drawGuide();
-    this.cullT -= dt;
-    if (this.cullT <= 0) { this.cull(); this.cullT = 0.2; }
-    this.updateWeather(dt);
-    this.drawFog();
+
+    // Objets / coffres / ressources
+    for (const g of [this.ents.drops, this.ents.items, this.ents.nodes, this.ents.secrets]) {
+      for (const e of g.values()) {
+        e.x = e.tx; e.y = e.ty;
+        e.mesh.position.set(e.x / TILE, 0.28 + Math.sin(this.t * 4 + e.x) * 0.1, e.y / TILE);
+        e.mesh.rotation.y += dt * 1.4;
+      }
+    }
+
+    // Projectiles
+    for (const g of [this.ents.projs, this.ents.eprojs]) {
+      for (const e of g.values()) {
+        e.x += e.vx * dt; e.y += e.vy * dt;
+        e.mesh.position.set(e.x / TILE, 0.85, e.y / TILE);
+      }
+    }
+
+    // Flèche guide 3D
+    const obj = this.objective = this.computeObjective();
+    if (obj && Math.hypot(obj.x - this.me.x, obj.y - this.me.y) >= 40) {
+      const ang = Math.atan2(obj.x - this.me.x, obj.y - this.me.y);
+      const rad = 1.65 + Math.sin(this.t * 5) * 0.15;
+      this.guideArrow.visible = true;
+      this.guideArrow.position.set(this.me.x / TILE + Math.sin(ang) * rad, 0.55, this.me.y / TILE + Math.cos(ang) * rad);
+      this.guideArrow.rotation.y = ang;
+    } else {
+      this.guideArrow.visible = false;
+    }
+
+    // Animation eau & lave
+    this.assets.groundMats.water.map.offset.x = (this.t * 0.08) % 1;
+    this.assets.groundMats.water.map.offset.y = (this.t * 0.05) % 1;
+    this.assets.groundMats.lava.map.offset.x = (this.t * 0.04) % 1;
+
+    // Cycle jour/nuit + météo 3D
+    this.updateDayNight(dt);
+    this.updateWeather3D(dt);
+    this.updateFx(dt);
     this.updateFloaters(dt);
-    music.setCombat(n - (this.bossT || -99) < 4 ? 'boss' : n - this.combatT < 4 ? 'combat' : null);
+
+    // Caméra douce + suivi du soleil pour les ombres haute définition
+    const px = this.me.x / TILE, pz = this.me.y / TILE;
+    let sx = 0, sz = 0;
+    if (this.shakeT > 0) {
+      this.shakeT = Math.max(0, this.shakeT - dt);
+      sx = (Math.random() - 0.5) * this.shakeAmt;
+      sz = (Math.random() - 0.5) * this.shakeAmt;
+    }
+    const tx = px + this.camDist + sx, ty = this.camDist * 1.05, tz = pz + this.camDist + sz;
+    this.camera.position.lerp(this._v3.set(tx, ty, tz), Math.min(1, dt * 8));
+    this.camera.lookAt(px, 0.45, pz);
+    this.sun.position.set(px + 14, 22, pz + 10);
+    this.sun.target.position.set(px, 0, pz);
+
+    music.setCombat(n - this.bossT < 4 ? 'boss' : n - this.combatT < 4 ? 'combat' : null);
     this.hud.update(dt);
   }
 
-  drawEnt(e, x, y, fx, moving, air, data, attacking) {
-    if (!e) return;
-    e.x = x; e.y = y;
-    const p = iso(x, y);
-    const ko = data && data[8] === 1;
-    if (e.ak) e.spr.setFrame(attacking ? 6 : moving ? 2 + (Math.floor(this.t * 9) % 4) : Math.floor(this.t * 1.7) % 2);
-    const bob = !e.ak && moving ? Math.abs(Math.sin(this.t * 12)) * 2 : 0;
-    const sc = e.big ? e.scale : e.scale * SC;
-    e.spr.setPosition(p.x, p.y - bob - air).setFlipX(fx < 0).setDepth(depthOf(x, y) + 5).setScale(sc);
-    e.spr.setAngle(ko ? 90 : 0);
-    e.spr.setAlpha(data && (data[9] & 4) ? 0.35 : 1);
-    if (ko) e.spr.setTint(0x8888aa);
-    else if (!e.flashing) { if (e.tintHex) e.spr.setTint(hexToInt(e.tintHex)); else e.spr.clearTint(); }
-    e.shadow.setPosition(p.x, p.y).setScale(air ? 0.7 : 1);
-    if (e.name) e.name.setPosition(p.x, p.y - (e.big ? 64 : 16 * SC) * e.scale - air - 2).setDepth(9e6 - 3);
-    e.bar.clear();
-    if (data) {
-      const flags = data[9];
-      const cy = p.y - 14 - air;
-      if (flags & 2) { e.bar.lineStyle(2, 0xffd166, 0.9).strokeEllipse(p.x, cy, 40, 44); e.bar.fillStyle(0xffd166, 0.15).fillEllipse(p.x, cy, 40, 44); }
-      if (flags & 1) e.bar.lineStyle(2, 0x8fd8ff, 0.9).strokeEllipse(p.x, cy, 36, 40);
-      if (flags & 32) e.bar.fillStyle(0xff8a3c, 0.9).fillTriangle(p.x - 18, cy - 20, p.x - 14, cy - 28, p.x - 10, cy - 20);
-      if (ko) {
-        // cercle de réanimation bien visible (enfant de 5 ans)
-        const prog = data[16] || 0;
-        e.bar.lineStyle(5, 0x0d0918, 0.8).strokeEllipse(p.x, p.y, 13 * ERX * 2, 13 * ERY * 2);
-        e.bar.lineStyle(4, 0x7ee081, 1).beginPath();
-        for (let i = 0; i <= 32 * prog; i++) {
-          const a = -Math.PI / 2 + (i / 32) * Math.PI * 2;
-          const qx = p.x + Math.cos(a) * 13 * ERX, qy = p.y + Math.sin(a) * 13 * ERY;
-          if (i === 0) e.bar.moveTo(qx, qy); else e.bar.lineTo(qx, qy);
-        }
-        e.bar.strokePath();
-      }
-      if (this.target?.type === 'player' && this.target.id === data[0]) e.bar.lineStyle(2, 0xffd166, 1).strokeEllipse(p.x, p.y, 34, 16);
+  updateDayNight(dt) {
+    this._dayTick = (this._dayTick || 0) + dt;
+    if (this._dayTick < 0.25) return;
+    this._dayTick = 0;
+    const sec = (Date.now() / 1000) % 720; // cycle complet de 12 min
+    const hrs = (sec / 720) * 24;
+    const hour = Math.floor(hrs);
+    const min = Math.floor((hrs - hour) * 60);
+    const isNight = hour < 6 || hour >= 21;
+    const isDusk = (hour >= 18 && hour < 21) || (hour >= 6 && hour < 8);
+    const icon = isNight ? '🌙' : isDusk ? '🌅' : '☀️';
+    this.dayInfo = { hour, min, icon, isNight };
+    this.hud.updateWeatherClock(this.dayInfo, WEATHER_NAMES[this.currentWeather] || 'Clair');
+
+    if (this.zone?.indoor || this.zone?.legend === 'dungeon') {
+      this.sun.intensity = 0.7;
+      this.hemi.intensity = 0.65;
+      return;
+    }
+    const targetSun = isNight ? 0.55 : isDusk ? 1.25 : 1.85;
+    this.sun.intensity += (targetSun - this.sun.intensity) * 0.15;
+    this.sun.color.setHex(isNight ? 0x93c5fd : isDusk ? 0xffb36b : 0xfff5dd);
+    this.hemi.intensity = isNight ? 0.48 : 0.85;
+    if (this.baseFogColor) {
+      const mul = isNight ? 0.28 : isDusk ? 0.72 : 1.0;
+      const c = this.baseFogColor.clone().multiplyScalar(mul);
+      this.scene.background.copy(c);
+      this.scene.fog.color.copy(c);
     }
   }
 
-  drawEnemy(e, dt) {
-    const def = e.def;
-    e.x += (e.tx - e.x) * Math.min(1, dt * 12);
-    e.y += (e.ty - e.y) * Math.min(1, dt * 12);
-    const t = now() - (e.stT || 0);
-    const f = e.flags || 0;
-    let sx = 1, sy = 1, rot = 0, oy = 0, tint = null, frame = null;
-    const air = (e.air || 0) * 1.6;
-    const ai = def.ai;
-    const moving = Math.hypot(e.tx - e.x, e.ty - e.y) > 0.4;
-    if (ai === 'hopper') {
-      if (e.st === 'hop') { const k = Math.min(1, t / 0.35); oy = Math.sin(k * Math.PI) * 12; sy = 1.25 - 0.1 * k; sx = 0.85; }
-      else if (e.st === 'spit') { const k = Math.min(1, t / 0.6); sx = sy = 1 + 0.35 * k; tint = 0xbfe6ff; }
-      else if (e.st === 'rest') { sy = 0.8 + Math.min(0.2, t * 0.5); sx = 1.15 - Math.min(0.15, t * 0.4); }
-      else { sy = 1 + Math.sin(this.t * 6) * 0.06; sx = 1 - Math.sin(this.t * 6) * 0.05; }
-      frame = 0;
-    } else if (ai === 'bat') {
-      oy = air || 26;
-      if (e.st === 'hover') { sx = 1 + Math.sin(this.t * 60) * 0.25; tint = Math.floor(this.t * 10) % 2 ? 0xff7070 : null; }
-      else if (e.st === 'dive') { sx = 0.7; sy = 1.2; oy = 6; }
-      else sx = 1 + Math.sin(this.t * 25) * 0.15;
-      frame = 0;
-    } else if (ai === 'mushroom') {
-      if (e.st === 'squat') { sy = 0.55; sx = 1.3; }
-      else if (e.st === 'jump') { oy = air; sy = 1.2; sx = 0.85; }
-      else sy = 1 + Math.sin(this.t * 3) * 0.04;
-    } else if (ai === 'toad') {
-      if (e.st === 'aim') { sy = 1.08; sx = 1.05; }
-      else if (e.st === 'spores' || e.st === 'bjump') { oy = air; tint = 0xd0ffd0; }
-      else if (e.st === 'burp') sx = 1.15;
-      else sy = 1 + Math.sin(this.t * 4) * 0.05;
-      if (def.anim) e.spr.setFrame(decode(def.anim[Math.floor(this.t * 3) % def.anim.length]).frame);
-    } else if (def.anim) {
-      e.spr.setFrame(decode(def.anim[Math.floor(this.t * 6) % def.anim.length]).frame);
-      if (def.fly || def.boss) oy = 8 + Math.sin(this.t * 3) * 3;
-    } else if (def.fly) {
-      oy = 18 + Math.sin(this.t * 5 + e.tx) * 4;
+  updateWeather3D(dt) {
+    if (!this.weatherPts) return;
+    const px = this.me.x / TILE, pz = this.me.y / TILE;
+    this.weatherGroup.position.set(px, 0, pz);
+    const arr = this.weatherPts.geometry.attributes.position.array;
+    const k = this.currentWeather;
+    const vy = k === 'rain' || k === 'storm' ? -15 : k === 'snow' || k === 'blizzard' ? -2.2 : k === 'embers' ? 1.8 : 0.25;
+    for (let i = 0; i < arr.length; i += 3) {
+      arr[i + 1] += vy * dt;
+      if (k === 'fireflies') arr[i] += Math.sin(this.t * 2 + i) * 0.5 * dt;
+      if (arr[i + 1] < 0.1) arr[i + 1] = 11;
+      if (arr[i + 1] > 11.5) arr[i + 1] = 0.2;
     }
-    if (f & 128) rot = Math.sin(this.t * 30) * 0.2;
-    if (f & 256) { sy = 0.85; sx = 1.1; tint = 0xffffff; }
-    if (f & 4) {
-      if (!e.sheep) { e.sheep = true; this.setCode(e, 23013, null); }
-      if (Math.random() < dt * 0.4) this.floatAt(e.x, e.y, 'Bêêê !', '#ffffff', 20);
-    } else if (e.sheep) { e.sheep = false; this.setCode(e, def.anim ? def.anim[0] : def.sprite, def.tint || null); }
-    if (f & 8) tint = tint || 0x9fd8ff;
-    e.spr.setAlpha(f & 32 ? 0.6 + Math.sin(this.t * 12) * 0.3 : 1);
-    if (e.ak && frame == null) frame = moving ? 2 + (Math.floor(this.t * 9) % 4) : Math.floor(this.t * 1.7) % 2;
-    if (e.ak && frame != null) e.spr.setFrame(frame);
-    const base = e.sheep ? SC : (e.big ? (def.scale || 1) : (def.scale || 1) * SC);
-    const p = iso(e.x, e.y);
-    e.spr.setPosition(p.x, p.y - oy).setScale(base * sx, base * sy).setRotation(rot).setDepth(depthOf(e.x, e.y) + 5);
-    const mp = iso(this.me.x, this.me.y);
-    e.spr.setFlipX(def.ai !== 'mushroom' && mp.x < p.x);
-    if (e.flashT && now() < e.flashT) e.spr.setTintFill(0xffffff);
-    else if (tint) e.spr.setTint(tint);
-    else if (def.tint && !e.sheep) e.spr.setTint(hexToInt(def.tint));
-    else e.spr.clearTint();
-    e.shadow.setPosition(p.x, p.y).setScale((def.scale || 1) * (oy ? Math.max(0.5, 1 - oy / 80) : 1));
-    const hero = this.getHero();
-    const near = Math.hypot(e.x - this.me.x, e.y - this.me.y) < 90;
-    const sel = this.target?.type === 'enemy' && this.target.id === e.id;
-    const showName = (near || sel) && !def.boss && !def.dummy;
-    const top = p.y - oy - (e.big ? 64 : 16 * SC) * (e.sheep ? 1 : (def.scale || 1));
-    e.name.setPosition(p.x + 8, top - 6).setVisible(showName || (def.dummy && near));
-    e.lvlText.setText(`${e.lvl}`).setColor(levelColor(hero.level, e.lvl)).setPosition(p.x - e.name.displayWidth / 2 - 4, top - 6).setVisible(showName);
-    e.bar.clear();
-    if ((e.hp < 100 || sel) && !def.boss && !def.dummy) {
-      e.bar.fillStyle(0x0d0918, 1).fillRect(p.x - 16, top - 4, 32, 5);
-      e.bar.fillStyle(def.disp === 'neutral' && !e.provoked ? 0xffe14d : 0xe8534a, 1).fillRect(p.x - 15, top - 3, 30 * (e.hp / 100), 3);
-    }
-    const r = (def.radius || 6);
-    if (sel) e.bar.lineStyle(2, 0xff6a55, 1).strokeEllipse(p.x, p.y, r * ERX * 2.6, r * ERY * 2.6);
-    if (f & 1) e.bar.lineStyle(2, 0x5ccf4a, 1).strokeEllipse(p.x, p.y, r * ERX * 2.4, r * ERY * 2.4);
-    if (f & 2 || e.st === 'stun') {
-      for (let i = 0; i < 3; i++) {
-        const a = this.t * 5 + (i * Math.PI * 2) / 3;
-        e.bar.fillStyle(0xffe14d, 1).fillCircle(p.x + Math.cos(a) * 12, top - 10 + Math.sin(a) * 4, 2.2);
-      }
-    }
+    this.weatherPts.geometry.attributes.position.needsUpdate = true;
   }
 
-  groundCircle(g, wx, wy, r, fill, fa, line, la, lw = 2) {
-    const p = iso(wx, wy);
-    if (fill != null) g.fillStyle(fill, fa).fillEllipse(p.x, p.y, r * ERX * 2, r * ERY * 2);
-    if (line != null) g.lineStyle(lw, line, la).strokeEllipse(p.x, p.y, r * ERX * 2, r * ERY * 2);
-  }
-
-  drawTelegraphs() {
-    const g = this.tele;
-    g.clear();
-    const blink = Math.floor(this.t * 8) % 2 === 0;
-    for (const e of this.ents.enemies.values()) {
-      if (e.def.ai === 'mushroom' && (e.st === 'squat' || e.st === 'jump')) this.groundCircle(g, e.x, e.y, 48, 0xff3b3b, blink ? 0.32 : 0.16, 0xff3b3b, 0.9);
-      if (e.def.ai === 'bat' && e.st === 'hover') {
-        const a = iso(e.x, e.y), b = iso(e.ax, e.ay);
-        g.lineStyle(8, 0xffe14d, 0.35).lineBetween(a.x, a.y, b.x, b.y);
-        this.groundCircle(g, e.ax, e.ay, 6, 0xffe14d, 0.45);
-      }
-      if (e.def.ai === 'toad' && e.st === 'aim') {
-        const ang = Math.atan2(e.ay - e.y, e.ax - e.x), len = Math.hypot(e.ax - e.x, e.ay - e.y);
-        const nx = -Math.sin(ang) * 8, ny = Math.cos(ang) * 8;
-        const pts = [[e.x + nx, e.y + ny], [e.x + Math.cos(ang) * len + nx, e.y + Math.sin(ang) * len + ny],
-          [e.x + Math.cos(ang) * len - nx, e.y + Math.sin(ang) * len - ny], [e.x - nx, e.y - ny]].map(([x, y]) => iso(x, y));
-        g.fillStyle(0xff2a2a, blink ? 0.5 : 0.28).fillPoints(pts, true);
-      }
-    }
-    for (const a of this.ents.areas.values()) {
-      const ag = a.g;
-      ag.clear();
-      const since = (a.since || 0) + (now() - (a.recv || now()));
-      const col = a.c ? hexToInt(a.c) : 0xffffff;
-      const p = iso(a.x, a.y);
-      switch (a.kind) {
-        case 'dome':
-          this.groundCircle(ag, a.x, a.y, a.r, col, 0.2, col, 0.85);
-          for (let i = 0; i < 6; i++) { const an = this.t * 1.5 + i; ag.fillStyle(0x9cff8a, 0.9).fillCircle(p.x + Math.cos(an) * a.r * ERX * 0.7, p.y + Math.sin(an) * a.r * ERY * 0.7 - 6, 2.5); }
-          break;
-        case 'trap': this.groundCircle(ag, a.x, a.y, a.r, col, 0.15, col, blink ? 0.9 : 0.5); break;
-        case 'smoke':
-          for (let i = 0; i < 9; i++) { const an = i * 0.7 + this.t * 0.6; ag.fillStyle(0x8a7aa8, 0.28).fillEllipse(p.x + Math.cos(an) * a.r * ERX * 0.5, p.y + Math.sin(an * 1.3) * a.r * ERY * 0.5 - 10, a.r * ERX, a.r * ERY * 1.4); }
-          break;
-        case 'portal':
-          ag.fillStyle(0x4fb8ff, 0.4).fillEllipse(p.x, p.y - 22, 34, 50);
-          ag.lineStyle(3, 0xbfe8ff, 0.9).strokeEllipse(p.x, p.y - 22, 34 + Math.sin(this.t * 6) * 4, 50);
-          break;
-        case 'wave': {
-          const r = Math.min(48, (since / 0.6) * 48);
-          this.groundCircle(ag, a.x, a.y, r, null, 0, 0xff5a3a, 0.9, 6);
-          this.groundCircle(ag, a.x, a.y, r, null, 0, 0xffd0a0, 0.9, 2);
-          break;
-        }
-        case 'spores': {
-          const pts = [[6, 2], [34, 2], [34, 16], [6, 16]].map(([x, y]) => iso(x * TILE, y * TILE));
-          ag.fillStyle(0x8a2be2, since < a.warn ? (blink ? 0.24 : 0.12) : 0.34).fillPoints(pts, true);
-          for (const [lx, ly] of this.zone.lilypads || []) {
-            this.groundCircle(ag, lx * TILE, ly * TILE, 28, null, 0, 0x7fe07a, 1, 3);
-            if (since < a.warn) this.groundCircle(ag, lx * TILE, ly * TILE, 20 + 40 * (1 - since / a.warn), null, 0, 0xffffff, 0.9, 2);
-          }
-          break;
-        }
-        case 'sporezone': this.groundCircle(ag, a.x, a.y, a.r, 0xa040ff, since < a.warn ? (blink ? 0.35 : 0.15) : 0.45, 0xd08aff, 0.9); break;
-        default:
-      }
-    }
-  }
-
-  drawGuide() {
-    const g = this.arrow;
-    g.clear();
-    const obj = this.objective = this.computeObjective();
-    if (!obj) return;
-    if (Math.hypot(obj.x - this.me.x, obj.y - this.me.y) < 40) return;
-    const a0 = iso(this.me.x, this.me.y), b0 = iso(obj.x, obj.y);
-    const a = Math.atan2(b0.y - a0.y, b0.x - a0.x);
-    const r = 46 + Math.sin(this.t * 5) * 3;
-    const cx = a0.x + Math.cos(a) * r, cy = a0.y - 14 + Math.sin(a) * r * 0.7;
-    const pt = (ang, rr) => ({ x: cx + Math.cos(ang) * rr, y: cy + Math.sin(ang) * rr });
-    g.fillStyle(0x0d0918, 0.9).fillTriangle(pt(a, 13).x, pt(a, 13).y, pt(a + 2.4, 11).x, pt(a + 2.4, 11).y, pt(a - 2.4, 11).x, pt(a - 2.4, 11).y);
-    g.fillStyle(0xffd166, 1).fillTriangle(pt(a, 10).x, pt(a, 10).y, pt(a + 2.4, 8).x, pt(a + 2.4, 8).y, pt(a - 2.4, 8).x, pt(a - 2.4, 8).y);
-  }
-
+  // ------------------------------------------------------------ objectifs, actions & combats
   computeObjective() {
     const W = this.world, P = this.party, f = P.flags || {};
     const hero = this.getHero();
@@ -1195,14 +1075,12 @@ class WorldScene extends Phaser.Scene {
       ex = this.zone.exits.filter((e) => e.to === step).sort((a, b) => Math.abs(a.x - this.me.x / TILE) - Math.abs(b.x - this.me.x / TILE))[0] || ex;
     }
     if (goal.zone === 'interiors' && step === 'interiors') {
-      // entrer dans le bon bâtiment : la porte dont la pièce contient le PNJ visé
       const doors = this.zone.exits.filter((e) => e.to === 'interiors');
       ex = doors.sort((a, b) => Math.abs(a.tx - goal.x / TILE) - Math.abs(b.tx - goal.x / TILE))[0] || ex;
     }
     return { zone: this.zoneId, x: (ex.x + ex.w / 2) * TILE, y: (ex.y + ex.h / 2) * TILE, label: ex.label, via: true, final: goal };
   }
 
-  // ------------------------------------------------------------ actions du joueur
   actDef(a) {
     const c = this.world.classes[this.getHero().cls];
     const form = this.myState()?.[14];
@@ -1229,18 +1107,20 @@ class WorldScene extends Phaser.Scene {
     this.hud.flashSlot(a);
     this.me.attackT = now();
     this.combatT = now();
-    const sx = iso(dir.x, dir.y).x;
-    if (sx) this.me.fx = Math.sign(sx);
+    this.meEnt.mesh.rotation.y = Math.atan2(dir.x, dir.y);
   }
 
   aim(def) {
     const ranged = ['proj', 'polymorph', 'rain', 'curse'].includes(def.kind);
     const range = ranged ? 170 : 48;
     if (now() - this.mouseAimT < 2.5) {
-      const p = this.input.activePointer.positionToCamera(this.cameras.main);
-      const w = fromIso(p.x, p.y + 12);
-      const dx = w.x - this.me.x, dy = w.y - this.me.y;
-      if (Math.hypot(dx, dy) > 4) { const l = Math.hypot(dx, dy); return { x: dx / l, y: dy / l }; }
+      this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+      if (this.raycaster.ray.intersectPlane(this.groundPlane, this._hitPt)) {
+        const dx = this._hitPt.x * TILE - this.me.x;
+        const dy = this._hitPt.z * TILE - this.me.y;
+        const l = Math.hypot(dx, dy);
+        if (l > 4) return { x: dx / l, y: dy / l };
+      }
     }
     let best = null, bd = range;
     if (this.target?.type === 'enemy') {
@@ -1261,8 +1141,7 @@ class WorldScene extends Phaser.Scene {
       if (!this.target || this.target.type !== 'enemy') this.setTarget({ type: 'enemy', id: best.id });
       return { x: dx / l, y: dy / l };
     }
-    const d = this.lastDir || { x: 1, y: -1 };
-    return { x: d.x, y: d.y };
+    return this.lastDir || { x: 1, y: -1 };
   }
 
   cycleTarget() {
@@ -1306,179 +1185,131 @@ class WorldScene extends Phaser.Scene {
     });
   }
 
-  // ------------------------------------------------------------ effets visuels
-  floatText(x, y, text, color, size = 22, big = false) {
-    const t = this.label(x, y, text, color, 9e6 + 5, big ? 34 : size);
-    this.floaters.push({ t, vy: -36, life: big ? 1.4 : 0.9, max: big ? 1.4 : 0.9 });
+  // ------------------------------------------------------------ effets 3D & textes flottants
+  floatAt(wx, wy, text, color = '#ffffff', size = 18, big = false) {
+    const el = document.createElement('div');
+    el.className = 'floater3d';
+    el.style.color = color;
+    el.style.fontSize = `${big ? 24 : size}px`;
+    el.textContent = text;
+    this.labelsRoot.appendChild(el);
+    this.floaters.push({ el, wx, wy, h: 1.8, life: big ? 1.3 : 0.85, max: big ? 1.3 : 0.85 });
   }
-
-  floatAt(wx, wy, text, color, size, big) { const p = iso(wx, wy); this.floatText(p.x, p.y - 36, text, color, size, big); }
 
   updateFloaters(dt) {
     this.floaters = this.floaters.filter((f) => {
-      f.life -= dt; f.t.y += f.vy * dt;
-      f.t.setAlpha(Math.min(1, f.life / (f.max * 0.4)));
-      if (f.life <= 0) { f.t.destroy(); return false; }
+      f.life -= dt; f.h += 1.6 * dt;
+      this.projectLabel(f.el, f.wx, f.wy, f.h);
+      f.el.style.opacity = String(Math.min(1, f.life / (f.max * 0.4)));
+      if (f.life <= 0) { f.el.remove(); return false; }
       return true;
     });
   }
 
-  burst(wx, wy, tint, n = 10, lift = 14) {
-    const p = iso(wx, wy);
-    this.particles.setParticleTint?.(tint);
-    this.particles.explode(n, p.x, p.y - lift);
+  spawnRing(wx, wy, r, color = 0xffffff, dur = 0.4) {
+    const rad = Math.max(0.4, (r || 24) / TILE);
+    const mesh = new THREE.Mesh(
+      new THREE.RingGeometry(rad * 0.72, rad, 24).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: 0.9 }),
+    );
+    mesh.position.set(wx / TILE, 0.08, wy / TILE);
+    mesh.scale.setScalar(0.25);
+    this.fxGroup.add(mesh);
+    this.fxObjs.push({ mesh, life: dur, max: dur, kind: 'ring' });
   }
 
-  ring(wx, wy, r, color, dur = 350, width = 3) {
-    const g = this.add.graphics().setDepth(-5e5 + 6);
-    const o = { k: 0 };
-    this.tweens.add({ targets: o, k: 1, duration: dur, onUpdate: () => {
-      g.clear(); this.groundCircle(g, wx, wy, Math.max(1, r * (0.3 + 0.7 * o.k)), null, 0, color, 1 - o.k, width);
-    }, onComplete: () => g.destroy() });
+  spawnBurst(wx, wy, color = 0xffd166, n = 10) {
+    const g = new THREE.Group();
+    g.position.set(wx / TILE, 0.8, wy / TILE);
+    const geo = new THREE.SphereGeometry(0.10, 5, 5);
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95 });
+    const vels = [];
+    for (let i = 0; i < n; i++) {
+      const m = new THREE.Mesh(geo, mat);
+      const a = Math.random() * Math.PI * 2;
+      const sp = 1.5 + Math.random() * 2.8;
+      vels.push([Math.cos(a) * sp, 1.5 + Math.random() * 2.5, Math.sin(a) * sp]);
+      g.add(m);
+    }
+    this.fxGroup.add(g);
+    this.fxObjs.push({ mesh: g, vels, life: 0.45, max: 0.45, kind: 'burst', mat });
   }
 
-  line(x0, y0, x1, y1, color, width, dur, lift = 14) {
-    const a = iso(x0, y0), b = iso(x1, y1);
-    const g = this.add.graphics().setDepth(8e6);
-    g.lineStyle(width, color, 0.9).lineBetween(a.x, a.y - lift, b.x, b.y - lift);
-    this.tweens.add({ targets: g, alpha: 0, duration: dur, onComplete: () => g.destroy() });
+  updateFx(dt) {
+    this.fxObjs = this.fxObjs.filter((f) => {
+      f.life -= dt;
+      const k = 1 - Math.max(0, f.life / f.max);
+      if (f.kind === 'ring') {
+        f.mesh.scale.setScalar(0.25 + k * 0.85);
+        f.mesh.material.opacity = Math.max(0, 1 - k);
+      } else if (f.kind === 'burst') {
+        f.mesh.children.forEach((m, i) => {
+          const v = f.vels[i];
+          m.position.x += v[0] * dt;
+          m.position.y += v[1] * dt;
+          m.position.z += v[2] * dt;
+          v[1] -= 7 * dt;
+        });
+        f.mat.opacity = Math.max(0, 1 - k);
+      }
+      if (f.life <= 0) {
+        this.fxGroup.remove(f.mesh);
+        return false;
+      }
+      return true;
+    });
   }
-
-  entOf(pid) { return this.ents.players.get(pid); }
 
   handleFx(m) {
     if (m.s) play(m.s, 0.45);
-    const col = m.c ? hexToInt(m.c) : 0xffffff;
-    if (m.pid && m.pid !== this.myPid && ['slash', 'bash', 'cast'].includes(m.k)) { const e = this.entOf(m.pid); if (e) e.attackT = now(); }
+    const col = m.c ? new THREE.Color(m.c).getHex() : 0xffffff;
+    if (m.pid && m.pid !== this.myPid && ['slash', 'bash', 'cast'].includes(m.k)) {
+      const e = this.ents.players.get(m.pid);
+      if (e) e.attackT = now();
+    }
     switch (m.k) {
-      case 'slash': case 'bash': {
-        const g = this.add.graphics().setDepth(8e6);
-        const p = iso(m.x, m.y), q = iso(m.x + m.dx, m.y + m.dy);
-        const a = Math.atan2(q.y - p.y, q.x - p.x);
-        const r = Math.min(46, (m.r || 24) * 1.6);
-        const o = { k: 0 };
-        this.tweens.add({ targets: o, k: 1, duration: 170, onUpdate: () => {
-          g.clear().lineStyle(m.k === 'bash' ? 6 : 4, m.k === 'bash' ? 0x9fd8ff : 0xffffff, 1 - o.k)
-            .beginPath().arc(p.x, p.y - 14, r * 0.8, a - 1.1 + o.k * 0.4, a + 1.1 * o.k).strokePath();
-        }, onComplete: () => g.destroy() });
+      case 'slash': case 'bash': this.spawnRing(m.x + (m.dx || 0) * 14, m.y + (m.dy || 0) * 14, m.r || 22, m.k === 'bash' ? 0x9fd8ff : 0xffffff, 0.22); break;
+      case 'nova': case 'explode': case 'smash': this.spawnRing(m.x, m.y, m.r || 32, col, 0.4); this.spawnBurst(m.x, m.y, col, 14); this.shake(0.15, 0.28); break;
+      case 'healwave': case 'shieldcast': case 'feather': case 'taunt': case 'curse': case 'frost': case 'root': case 'bubble': case 'unlock':
+        this.spawnRing(m.x, m.y, m.r || 24, col, 0.45); this.spawnBurst(m.x, m.y, col, 10); break;
+      case 'heal': if (m.d) this.floatAt(m.x, m.y, `+${m.d}`, '#7ee081', 18); this.spawnBurst(m.x, m.y, 0x7ee081, 6); break;
+      case 'hit':
+        this.floatAt(m.x, m.y, m.crit ? `${m.d} x2 !` : `${m.d}`, m.crit ? '#ffd166' : '#ffffff', 18, m.crit);
+        play('chop', 0.12); this.combatT = now(); this.spawnBurst(m.x, m.y, 0xffd166, 5);
         break;
-      }
-      case 'nova': this.ring(m.x, m.y, m.r, col, 380, 4); this.burst(m.x, m.y, col, 16); break;
-      case 'dash': this.line(m.x0, m.y0, m.x1, m.y1, col, 8, 300); break;
-      case 'cast': this.burst(m.x, m.y, col, 6, 18); break;
-      case 'healwave': case 'shieldcast': case 'feather': case 'taunt': case 'curse': case 'frost':
-        this.ring(m.x, m.y, m.r, col, 450, 3); this.burst(m.x, m.y, col, 14);
-        if (m.k === 'taunt') this.floatAt(m.x, m.y, '!!', '#ffd166', 30, true);
+      case 'phit':
+        this.floatAt(m.x, m.y, `-${m.d}`, '#ff6b6b', 18);
+        if (m.pid === this.myPid) { this.shake(0.12, 0.25); this.hud.hurtFlash(); this.combatT = now(); }
         break;
-      case 'root': this.ring(m.x, m.y, m.r, 0x5ccf4a, 600, 3); break;
-      case 'heal': if (m.d) this.floatAt(m.x, m.y, `+${m.d}`, '#7ee081', 22); this.burst(m.x, m.y, 0x7ee081, 6); break;
-      case 'healtick': this.burst(m.x, m.y, 0x7ee081, 3); break;
-      case 'beam': this.line(m.x0, m.y0, m.x1, m.y1, col, 4, 400); break;
-      case 'bubble': this.ring(m.x, m.y, 16, 0xffd166, 400, 3); break;
-      case 'sheep': this.burst(m.x, m.y, 0xffffff, 14); this.floatAt(m.x, m.y, m.boss ? 'Trop gros !' : 'Bêêê !', '#ffffff', 26, true); break;
-      case 'form': case 'poof': case 'smoke': case 'summon': this.burst(m.x, m.y, col === 0xffffff ? 0xb8a8d8 : col, 18); break;
-      case 'petbuff': this.burst(m.x, m.y, 0xffd27a, 12); break;
-      case 'petbite': this.burst(m.x, m.y, 0xffffff, 4); break;
-      case 'hit': {
-        const e = this.ents.enemies.get(m.id);
-        if (e) e.flashT = now() + 0.08;
-        this.floatAt(m.x + (Math.random() * 8 - 4), m.y, m.crit ? `${m.d} x2 !` : `${m.d}`, m.crit ? '#ffd166' : '#ffffff', m.crit ? 28 : 22, m.crit);
-        play('chop', 0.12);
-        this.combatT = now();
-        break;
-      }
-      case 'phit': {
-        const e = this.entOf(m.pid);
-        if (e) { e.flashing = true; e.spr.setTintFill(0xff4040); this.time.delayedCall(90, () => { e.flashing = false; }); }
-        this.floatAt(m.x, m.y, `-${m.d}`, '#ff6b6b', 22);
-        if (m.pid === this.myPid) { this.cameras.main.shake(100, 0.005); this.hud.hurtFlash(); this.combatT = now(); }
-        break;
-      }
-      case 'block': this.floatAt(m.x, m.y, 'Bloqué !', '#8fd8ff', 22); break;
-      case 'dodge': this.floatAt(m.x, m.y, 'Esquive !', '#ffffff', 22); break;
-      case 'immune': this.floatAt(m.x, m.y, 'Invincible !', '#ffd166', 22); break;
-      case 'ko': this.floatAt(m.x, m.y, 'Aïe !', '#ff6b6b', 26, true); break;
-      case 'revive': this.burst(m.x, m.y, 0x7ee081, 20); this.floatAt(m.x, m.y, 'Debout !', '#7ee081', 26, true); break;
-      case 'die': {
-        const look = { slimeb: 0x6cb8ff, batgold: 0xffd84a, champi: 0xa0703a, slime: 0x5ccf4a, slimev: 0xc77dff }[m.type] || 0xd8c8f0;
-        const p = iso(m.x, m.y);
-        if (['slimeb', 'slime', 'slimev'].includes(m.type)) {
-          for (let i = 0; i < 4; i++) {
-            const d = this.add.image(p.x, p.y - 8, 'dot').setTint(look).setScale(1.2).setDepth(8e6);
-            const a = (i / 4) * Math.PI * 2 + 0.4;
-            this.tweens.add({ targets: d, x: p.x + Math.cos(a) * 24, y: p.y + Math.sin(a) * 12, scale: 0.3, alpha: 0, duration: 350, onComplete: () => d.destroy() });
-          }
-        } else if (m.type === 'batgold' || m.type === 'bat') {
-          const d = this.add.image(p.x, p.y - 26, 'dungeon', 120).setTint(look).setScale(SC).setDepth(8e6);
-          this.tweens.add({ targets: d, y: p.y, angle: 540, alpha: 0, duration: 320, onComplete: () => d.destroy() });
-          this.burst(m.x, m.y, 0xffd84a, 14);
-        } else this.burst(m.x, m.y, look, 16);
-        break;
-      }
-      case 'pickup': this.burst(m.x, m.y, m.kind === 'coin' ? 0xffd166 : 0xffffff, 8); break;
-      case 'levelup': {
-        const p = iso(m.x, m.y);
-        const pl = this.add.image(p.x, p.y - 50, 'light').setScale(1, 3.5).setTint(0xffd166).setBlendMode('ADD').setDepth(8e6);
-        this.tweens.add({ targets: pl, alpha: 0, scaleX: 0.3, duration: 1200, onComplete: () => pl.destroy() });
-        this.burst(m.x, m.y, 0xffd166, 30);
-        this.floatAt(m.x, m.y, 'NIVEAU !', '#ffd166', 30, true);
-        break;
-      }
-      case 'star': this.burst(m.x, m.y, 0xffd166, 20); this.floatAt(m.x, m.y, '★', '#ffd166', 34, true); break;
-      case 'explode': this.ring(m.x, m.y, m.r, 0xff8a2a, 300, 4); this.burst(m.x, m.y, 0xff8a2a, 20); this.cameras.main.shake(80, 0.003); break;
-      case 'fizzle': case 'pop': this.burst(m.x, m.y, m.kind === 'bubble' ? 0x8fd8ff : m.kind === 'soot' ? 0x333344 : 0xffffff, 6); break;
-      case 'impact': {
-        const look = PROJ[m.proj] || PROJ.star;
-        const { key, frame } = decode(look.code ?? 21007);
-        const p = iso(m.x, m.y);
-        const d = this.add.image(p.x, p.y - 110, key, frame).setDepth(8e6).setScale(SC * 0.8);
-        if (look.tint) d.setTint(look.tint);
-        this.tweens.add({ targets: d, y: p.y - 8, duration: 180, onComplete: () => { d.destroy(); this.ring(m.x, m.y, m.r, look.tint || 0xfff27a, 250, 2); } });
-        break;
-      }
-      case 'smash': this.ring(m.x, m.y, 30, 0xc8a070, 400, 3); this.burst(m.x, m.y, 0xc8a070, 16); this.cameras.main.shake(120, 0.004); break;
-      case 'clang': this.floatAt(m.x, m.y, 'CLANG !', '#cfe6ff', 34, true); this.burst(m.x, m.y, 0xffffff, 20); this.cameras.main.shake(150, 0.006); break;
-      case 'tongue': {
-        const g = this.add.graphics().setDepth(8e6);
-        const a = iso(m.x0, m.y0), b = iso(m.x1, m.y1);
-        const o = { k: 0 };
-        this.tweens.add({ targets: o, k: 1, duration: 500, onUpdate: () => {
-          const ext = o.k < 0.2 ? o.k / 0.2 : o.k < 0.8 ? 1 : 1 - (o.k - 0.8) / 0.2;
-          const x = a.x + (b.x - a.x) * ext, y = a.y - 22 + (b.y - a.y) * ext;
-          g.clear().lineStyle(8, 0xff6fa8, 1).lineBetween(a.x, a.y - 22, x, y);
-          g.fillStyle(0xff3f86, 1).fillCircle(x, y, 7);
-        }, onComplete: () => g.destroy() });
-        break;
-      }
-      case 'pacified': {
-        const p = iso(m.x, m.y);
-        for (let i = 0; i < 12; i++) {
-          const b = this.add.image(p.x + (Math.random() * 50 - 25), p.y - 40, 'dot').setTint([0xff8ad8, 0x8fe8ff, 0xfff27a, 0x9cff8a][i % 4]).setScale(1.4).setDepth(8e6);
-          this.tweens.add({ targets: b, y: b.y - 60 - Math.random() * 40, alpha: 0, duration: 1500 + Math.random() * 800, delay: i * 120, onComplete: () => b.destroy() });
-        }
-        this.floatAt(m.x, m.y - 20, 'Bwaaah… *rot*', '#ffffff', 28, true);
-        break;
-      }
-      case 'tickle': this.floatAt(m.x + (Math.random() * 20 - 10), m.y - 30, ['Hihi !', 'Hahaha !', 'Arrête !', 'Hihihi !'][Math.random() * 4 | 0], '#ffd9f0', 24); break;
-      case 'chest': this.burst(m.x, m.y, 0xffd166, 24); this.floatAt(m.x, m.y, 'Trésor !', '#ffd166', 26, true); break;
-      case 'unlock': this.burst(m.x, m.y, 0x9cff8a, 30); this.ring(m.x, m.y, 40, 0x9cff8a, 600, 3); break;
-      case 'energy': this.burst(m.x, m.y, 0x4aa8ff, 12); break;
-      default:
+      case 'levelup': this.spawnRing(m.x, m.y, 38, 0xffd166, 0.7); this.spawnBurst(m.x, m.y, 0xffd166, 20); this.floatAt(m.x, m.y, 'NIVEAU !', '#ffd166', 22, true); break;
+      case 'die': this.spawnBurst(m.x, m.y, 0xff9f43, 14); break;
+      case 'pickup': this.spawnBurst(m.x, m.y, 0xffd166, 6); break;
+      case 'block': this.floatAt(m.x, m.y, 'Bloqué !', '#8fd8ff', 17); break;
+      case 'dodge': this.floatAt(m.x, m.y, 'Esquive !', '#ffffff', 17); break;
+      case 'ko': this.floatAt(m.x, m.y, 'Aïe !', '#ff6b6b', 22, true); break;
+      case 'revive': this.spawnBurst(m.x, m.y, 0x7ee081, 16); this.floatAt(m.x, m.y, 'Debout !', '#7ee081', 22, true); break;
+      case 'chest': this.spawnBurst(m.x, m.y, 0xffd166, 18); this.floatAt(m.x, m.y, 'Trésor !', '#ffd166', 22, true); break;
+      case 'star': this.spawnBurst(m.x, m.y, 0xffd166, 14); this.floatAt(m.x, m.y, '★', '#ffd166', 26, true); break;
+      case 'tickle': this.floatAt(m.x, m.y, 'Hihihi !', '#ffd9f0', 20); break;
+      default: if (m.x != null && m.y != null) this.spawnBurst(m.x, m.y, col, 6);
     }
   }
-}
 
-const PROJ = {
-  arrow: { code: 119, rot: Math.PI / 4, scale: 0.8, tint: 0xffffff, glow: 0.1 },
-  arrowrain: { code: 119, rot: Math.PI / 4, scale: 0.8 },
-  bolt: { tint: 0xd8a8ff, scale: 0.7, glow: 0.22 },
-  fireball: { tint: 0xff8a2a, scale: 1.1, glow: 0.35 },
-  spark: { tint: 0xfff6a0, scale: 0.6, glow: 0.22 },
-  shadow: { tint: 0xa06aff, scale: 0.7, glow: 0.25 },
-  leaf: { code: 17, scale: 0.7, spin: true, glow: 0.12, tint: 0xb8ff9a },
-  petfire: { tint: 0xffb36a, scale: 0.5, glow: 0.2 },
-  star: { code: 21007, tint: 0xfff27a, scale: 0.7, spin: true },
-  bubble: { tint: 0x8fd8ff, scale: 0.9, glow: 0.2 },
-  burp: { tint: 0x9cff8a, scale: 1.1, glow: 0.25 },
-  soot: { tint: 0x3a3048, scale: 1.0, glow: 0.12 },
-};
+  destroy() {
+    this.destroyed = true;
+    cancelAnimationFrame(this._raf);
+    if (this._onKeyDown) window.removeEventListener('keydown', this._onKeyDown);
+    if (this._onKeyUp) window.removeEventListener('keyup', this._onKeyUp);
+    if (this._onBlur) window.removeEventListener('blur', this._onBlur);
+    if (this._onResize) window.removeEventListener('resize', this._onResize);
+    if (this._onUp) window.removeEventListener('pointerup', this._onUp);
+    const cv = this.renderer?.domElement;
+    if (cv) {
+      cv.style.cursor = '';
+      cv.remove();
+    }
+    if (this.labelsRoot) this.labelsRoot.innerHTML = '';
+    this.assets?.dispose();
+    this.renderer?.dispose();
+  }
+}

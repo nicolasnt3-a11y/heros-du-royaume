@@ -28,7 +28,17 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
 canvas.spr { image-rendering: pixelated; display: block; }
 [hidden] { display: none !important; }
 
-#game { position: fixed; inset: 0; }
+#game { position: fixed; inset: 0; overflow: hidden; }
+#game canvas { display: block; width: 100%; height: 100%; }
+#labels-3d { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 4; }
+.lbl3d { position: absolute; left: 0; top: 0; transform: translate(-50%, -100%); white-space: nowrap; text-align: center;
+  font-family: var(--font); font-weight: 700; font-size: 13px; text-shadow: 0 1px 3px #000, 0 0 6px rgba(0,0,0,.9); will-change: transform; }
+.lbl3d .mark { display: block; font-size: 20px; line-height: 1; color: #ffd166; margin-bottom: 2px; }
+.lbl3d .hpwrap { width: 42px; height: 5px; background: #0d0918; border: 1px solid rgba(255,255,255,.25); border-radius: 3px; margin: 2px auto 0; overflow: hidden; }
+.lbl3d .hpfill { height: 100%; background: #e8534a; }
+.lbl3d .lvl { margin-right: 4px; font-size: 12px; }
+.floater3d { position: absolute; left: 0; top: 0; transform: translate(-50%, -50%); white-space: nowrap; font-family: var(--font);
+  font-weight: 800; text-shadow: 0 2px 4px #000, 0 0 8px rgba(0,0,0,.85); pointer-events: none; will-change: transform, opacity; }
 #game canvas { image-rendering: pixelated; }
 
 /* ------------------------------------------------------------ boutons & panneaux */

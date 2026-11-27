@@ -15,9 +15,49 @@ export const audio = {
   save() { try { localStorage.setItem('gdc-audio', JSON.stringify({ sound: this.sound, voice: this.voice })); } catch (e) { /* stockage indisponible */ } },
 };
 
+const sfxBuffers = new Map();
+const sfxLoading = new Set();
+
+function ensureSfxCtx() {
+  if (!music.ctx) music.unlock();
+  return music.ctx;
+}
+
 export function play(name, volume = 0.5) {
-  if (!audio.sound || !name || !audio.scene) return;
-  try { audio.scene.sound.play(name, { volume }); } catch (e) { /* son pas encore chargé */ }
+  if (!audio.sound || !name) return;
+  try {
+    const ctx = ensureSfxCtx();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') ctx.resume();
+    const buf = sfxBuffers.get(name);
+    if (buf) {
+      const src = ctx.createBufferSource();
+      const g = ctx.createGain();
+      g.gain.value = volume;
+      src.buffer = buf;
+      src.connect(g);
+      g.connect(ctx.destination);
+      src.start();
+      return;
+    }
+    if (sfxLoading.has(name)) return;
+    sfxLoading.add(name);
+    fetch(`assets/sfx/${name}.ogg`)
+      .then((r) => (r.ok ? r.arrayBuffer() : null))
+      .then((ab) => (ab ? ctx.decodeAudioData(ab) : null))
+      .then((decoded) => {
+        if (!decoded) return;
+        sfxBuffers.set(name, decoded);
+        const src = ctx.createBufferSource();
+        const g = ctx.createGain();
+        g.gain.value = volume;
+        src.buffer = decoded;
+        src.connect(g);
+        g.connect(ctx.destination);
+        src.start();
+      })
+      .catch(() => {});
+  } catch (e) { /* son indisponible */ }
 }
 
 let voices = [];

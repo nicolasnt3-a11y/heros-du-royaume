@@ -4,4 +4,10 @@
     Header set Cache-Control "no-cache"
   </FilesMatch>
 </IfModule>
+<IfModule mod_mime.c>
+  AddType model/gltf-binary .glb
+  AddType model/gltf+json .gltf
+  AddType image/ktx2 .ktx2
+  AddType application/wasm .wasm
+</IfModule>
 DirectoryIndex index.html
